@@ -173,7 +173,7 @@ struct Frame {
     tex_slots: vec4<u32>,       // cloud, sun, moon, water normal map
     sky_ll: vec4<f32>,          // x classic sky (1 = no reflection probe ambiance), y distance multiplier, z 1 = PBR materials' occlusion applied, w 1 = specular occlusion from GTAO's bent normal (in ao_tex.gba)
     sky_obj_light: vec4<f32>,   // rgb sun / moon color lighting objects (mSunDiffuse, max component <= 1), w colored sky ambient
-    sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22Â° halo)
+    sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22° halo)
     sky_optics_tex: vec4<u32>,  // x rainbow texture slot, y halo texture slot (0: none)
     // night sky (stars.rs StarFrame): region directions of the catalogue's
     // axes; w: catalogue (-1 none), Milky Way strength, 0
@@ -568,7 +568,7 @@ struct DrawRecord {
     uv_st: vec4<f32>,         // scale s, scale t, offset s, offset t
     params: vec4<f32>,        // x rotation, y metallic, z roughness, w alpha cutoff
     tex: vec4<u32>,           // base, normal, metallic-roughness, emissive
-    flags: vec4<u32>,         // x low 16 flags / high 16 HUD zoom Ã—4096 (0 = 1), y palette base (anchored: anchor matrix), z skin binds, w texture animation mode | size x << 8 | size y << 16
+    flags: vec4<u32>,         // x low 16 flags / high 16 HUD zoom ×4096 (0 = 1), y palette base (anchored: anchor matrix), z skin binds, w texture animation mode | size x << 8 | size y << 16
     mat_uv: vec4<f32>,        // normal map: scale s, t, offset s, t
     spec_uv: vec4<f32>,       // legacy specular / PBR metallic-roughness map: scale s, t, offset s, t
     legacy: vec4<f32>,        // x normal rot, y spec / MR rot, z glossiness (PBR: emissive rot), w env intensity
@@ -2273,7 +2273,7 @@ const PROJECTORS_TRACED: u32 = 0x80000000u;
 // the form Filament gives it, normalFiltering): where the shading normal
 // turns faster than a pixel, the highlight is widened so it no longer
 // shimmers from one frame to the next. The kernel adds to the GGX lobe's
-// alphaÂ², capped, so a large smooth surface keeps its highlight. Only the
+// alpha², capped, so a large smooth surface keeps its highlight. Only the
 // change a pixel cannot resolve counts: below SPECULAR_AA_FLOOR (a normal
 // turning about 0.06 rad per pixel: an object some 35 pixels across, or a
 // normal map's relief seen from afar) nothing changes, so a polished ball
@@ -2328,7 +2328,7 @@ fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {
 }
 
 // The same for a legacy material's glossiness (its Blinn-Phong exponent is
-// glossÂ² Ã— 368, ll_light_func): through the GGX alpha of the same lobe
+// gloss² × 368, ll_light_func): through the GGX alpha of the same lobe
 // width, alpha = sqrt(2 / (e + 2)), and back. Without variance the
 // glossiness comes back unchanged.
 fn specular_aa_gloss(gloss: f32, variance: f32) -> f32 {
@@ -2426,11 +2426,11 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
     return (cur.xy / cur.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
 }
 
-// The view shown instead of the image (frame.light_mode.z, Preferences â€º
+// The view shown instead of the image (frame.light_mode.z, Preferences ›
 // Debug), or `col`.
-// 1 (also RAINCHECK_DEBUG_SHADOWS): the cascade each pixel reads â€” red, green,
+// 1 (also RAINCHECK_DEBUG_SHADOWS): the cascade each pixel reads — red, green,
 // blue from the finest, mixed where two are blended, black beyond the
-// shadow distance â€” darkened where the pixel is in shadow. The choice
+// shadow distance — darkened where the pixel is in shadow. The choice
 // mirrors shadow_factor.
 // 2: the ambient occlusion of the screen alone, light grey where nothing is
 // occluded (and everywhere when the effect is off), whatever the exposure
@@ -3212,7 +3212,7 @@ fn spherical_caps_intersection(cos_a: f32, cos_b: f32, cos_d: f32) -> f32 {
 // of convex shapes, whose grazing reflections nothing hides (Raincheck's
 // choice; an open surface keeps exactly its reflection). And a reflection
 // is never darkened more than the ambient light (the visibility): what
-// hides the sky is itself lit, which the cones take for black â€” a polished
+// hides the sky is itself lit, which the cones take for black — a polished
 // metal turned black in an inside corner, with the bent normal's noise.
 // And the lobe is never narrower than about 26 degrees here: a narrow lobe
 // swings from open to hidden with the smallest turn of the bent normal,
@@ -3450,9 +3450,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     return col;
 }
 
-// Normal mapping without precomputed tangents (Mikkelsen 2010 / SchÃ¼ler).
+// Normal mapping without precomputed tangents (Mikkelsen 2010 / Schüler).
 // The cotangent frame is the solution divided by det = dot(dp1, dp2perp).
-// SchÃ¼ler drops it because it is positive in GL, where dFdy runs up the
+// Schüler drops it because it is positive in GL, where dFdy runs up the
 // window; here dpdy runs down the framebuffer, det is negative on every face
 // and without its sign both axes come out reversed (bumps lit as dents).
 // `uv` is the sampling coordinate of the top-left-origin texture, so the

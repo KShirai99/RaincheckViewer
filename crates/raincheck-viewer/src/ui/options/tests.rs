@@ -264,7 +264,6 @@ const BEFORE: &[&str] = &[
     // Interface
     "language",
     "language_is_public",
-    "update_mode",
     "ui_scale",
     "bar_scale",
     "pointer.size",
@@ -541,6 +540,15 @@ fn no_setting_of_the_former_pages_is_lost() {
     let paths = collected();
     for before in BEFORE {
         assert!(covered(&paths, before), "`{before}` has no row any more");
+    }
+}
+
+#[test]
+fn offline_release_has_no_update_or_crash_submission_controls() {
+    let paths = collected();
+    assert!(!crate::updater::checks_enabled());
+    for name in ["update_mode", "update_channel", "update_check_interval", "crash_reports", "privacy.crash_github"] {
+        assert!(!covered(&paths, name), "unexpected service setting: {name}");
     }
 }
 
