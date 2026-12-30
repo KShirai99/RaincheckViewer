@@ -1013,29 +1013,31 @@ fn face_span(record: u32, primitive: u32) -> f32 {
     return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
 }
 
-// Whether triangle hit `h` is of a blended face an avatar wears (hair, a
-// sheer top: the `STRANDS` instances).
+// Whether the face moves with an avatar (including masked and blended hair).
 fn is_strand(h: Hit) -> bool {
     return (record_vec(h.record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u;
 }
 
-// Whether a strand stops a shadow ray: where its texture is over the
-// Second Life viewer's cutoff for those faces, as `glass_casts`. The first
-// dense strand ends the ray; weighed as glass, every strand on its way
-// was, for twice the time of all the traced effects, and the motion of
-// its shadow was not known (`caster_shift`). A strand that lies on the
-// pixel's surface casts nothing on it, as the layers do (rt_view.wgsl
-// `lies_on`, `lying` along the ray), but from closer, for hair hangs a few
-// centimetres off what it shades: from a quarter of that, denser texels
-// first, all from a half.
-fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
-    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+// World sheets use lying_on, whose projected reach at grazing angles
+// can exceed the width of a head. Worn cards can be just millimetres
+// apart. Measure from the already lifted ray origin, independent of the
+// receiver facet, so adjacent triangles agree on a strand's coverage.
+const WORN_CONTACT: f32 = 0.004;
+
+fn strand_weight(t: f32) -> f32 {
+    return smoothstep(0.001, WORN_CONTACT, t);
+}
+
+// The default mode keeps the Second Life viewer's cutoff.
+fn strand_stops(c: RayIntersection, h: Hit) -> bool {
+    let off = strand_weight(c.t);
     if (off <= 0.0) {
         return false;
     }
     return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
+// Blended shadows, bit 5 of the shared ray flags (rt_shadows.rs).
 fn blended_shadows() -> bool {
     return (tex_clock.w & 32u) != 0u;
 }
@@ -1043,11 +1045,11 @@ fn blended_shadows() -> bool {
 // Coverage, not pigment, determines how much light gets past a hair card.
 // Multiplication is independent of traversal order. Preserve the contact
 // fade so a strand cannot darken the very surface its ray started on.
-fn strand_shadow(c: RayIntersection, h: Hit, lying: f32, through: ptr<function, vec3<f32>>) -> bool {
+fn strand_shadow(c: RayIntersection, h: Hit, through: ptr<function, vec3<f32>>) -> bool {
     if (!blended_shadows()) {
-        return strand_stops(c, h, lying);
+        return strand_stops(c, h);
     }
-    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    let off = strand_weight(c.t);
     if (off <= 0.0) { return false; }
     let alpha = base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a;
     *through *= 1.0 - off * clamp(alpha, 0.0, 1.0);

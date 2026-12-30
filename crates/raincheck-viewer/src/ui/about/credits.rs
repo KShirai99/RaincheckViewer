@@ -49,7 +49,7 @@ use crate::ui::sheet;
 use egui::RichText;
 use std::sync::OnceLock;
 
-pub const TEAM: &[(&str, &[&str])] = &[("about-credits-development", &["Shirai Kanae"])];
+pub const TEAM: &[(&str, &[&str])] = &[("about-credits-development", &["KShirai99"])];
 
 /// The people and bodies who wrote or changed the code Raincheck follows, as
 /// NOTICE.md's "Authors of the ported code" names them. The Second Life

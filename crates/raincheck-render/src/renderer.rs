@@ -18565,7 +18565,8 @@ impl Backend {
                 // furthest from the eye)
                 let top = if depth > 0.5 { height } else { 0.0 };
                 pass.set_viewport(0.0, top, width, height, 0.0, 1.0);
-                bind_mesh(&mut pass, &self.groups.a);
+                // 前後の半透明面を選ぶ前に、不透明面の深度だけで判定する。
+                bind_mesh(&mut pass, &self.groups.solid);
                 draw_sided(&mut pass, pipes, range, 0);
                 draw_under(&mut pass, pipes, under);
             };

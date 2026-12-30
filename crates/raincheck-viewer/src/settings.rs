@@ -2358,6 +2358,7 @@ pub struct Settings {
     /// How many of the nearest lamps cast traced shadows.
     pub rt_shadow_lamps: u8,
     pub rt_blended_shadows: bool,
+    pub rt_alpha_shadow_softness: f32,
     pub rt_gi_sky_kept: f32,
     /// The traced indirect light's global illumination probes (raincheck-render
     /// `RtTuning::probes`): more bounces, and no sky's light in a closed
@@ -3523,6 +3524,7 @@ impl Default for Settings {
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
             rt_blended_shadows: false,
+            rt_alpha_shadow_softness: 1.0,
             rt_gi_sky_kept: 1.0,
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
@@ -5109,6 +5111,7 @@ impl Settings {
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
             blended_shadows: self.rt_blended_shadows,
+            alpha_shadow_softness: self.rt_alpha_shadow_softness.clamp(0.0, 2.0),
             sky_kept: self.rt_gi_sky_kept.clamp(0.0, 1.0),
             ..raincheck_render::RtTuning::default()
         };
@@ -7048,6 +7051,19 @@ mod tests {
         let d = Settings::default();
         assert_eq!(d.ray_tracing, RayTracingSettings::OFF);
         assert!(!d.deluxe_rt_warned);
+    }
+
+    #[test]
+    fn alpha_shadow_softness_is_independent_of_opaque_shadows() {
+        let mut s = Settings::default();
+        let original = s.rt_tuning();
+        assert_eq!(original.alpha_shadow_softness, 1.0);
+        for (setting, expected) in [(-1.0, 0.0), (0.5, 0.5), (3.0, 2.0)] {
+            s.rt_alpha_shadow_softness = setting;
+            let t = s.rt_tuning();
+            assert_eq!(t.alpha_shadow_softness, expected);
+            assert_eq!((t.sun_softness, t.lamp_softness), (original.sun_softness, original.lamp_softness));
+        }
     }
 
     #[test]

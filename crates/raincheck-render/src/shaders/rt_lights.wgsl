@@ -144,6 +144,7 @@ struct Params {
     // DLSS Ray Reconstruction's raw passes, which average them itself)
     sun: vec4<f32>,
     history: vec4<f32>, // y: sun disc radius, z: ray reach
+    alpha: vec4<f32>, // x scales light radii on translucent receivers only
 };
 
 // Frames the share's history averages at most; on a surface that moved on
@@ -746,7 +747,7 @@ fn lamp_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, own
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
         if (strands_cast && is_strand(h)) {
-            return strand_shadow(c, h, lying, through);
+            return strand_shadow(c, h, through);
         }
         *through *= pane_passes(c, posed, dir, own_pane, lying);
         glass_weighed += 1u;
@@ -779,9 +780,9 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
 // that arrives, whatever w says. `flat` is the normal of the pixel's
 // triangle. `shift`: raised to how far the shadow of what stopped the ray
 // moved here since last frame (m; `lamp_trace`'s is what casts it).
-fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
+fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, softness: f32, shift: ptr<function, f32>) -> vec4<f32> {
     let lt = lights[i];
-    let size = light_size(i);
+    let size = light_size(i) * softness;
     // the sphere about the light's prim, and the disc the rays aim at (a
     // projector's about its apex)
     let centre = lt.pos_radius.xyz - origin;
@@ -1284,12 +1285,14 @@ fn layer_row(at: vec2<i32>) -> i32 {
 
 // The surface at pixel `at` of that image: none (z 0) in the lower half
 // where it is the one the upper half holds, whose rays it would send again.
+// Allow for depth quantisation. A centimetre behind a strand can already
+// be a different receiver (read_layer_direct).
 fn layer_at(at: vec2<i32>) -> vec4<f32> {
     let layer = textureLoad(layer_surface, at, 0);
     let top = layer_row(at);
     if (top > 0 && layer.z > 0.0) {
         let near = textureLoad(layer_surface, at - vec2<i32>(0, top), 0);
-        if (near.z > 0.0 && direct_only_layer(near.w) && abs(near.z - layer.z) <= max(LAYER_REACH, 0.01 * layer.z)) {
+        if (near.z > 0.0 && near.w > 0.0 && direct_only_layer(near.w) && abs(near.z - layer.z) <= max(0.002, 0.001 * layer.z)) {
             return vec4<f32>(0.0);
         }
     }
@@ -1344,7 +1347,12 @@ fn layer_pick(hp: vec2<i32>, r: u32, count: u32) -> vec3<f32> {
 fn layer_lamps_at(hp: vec2<i32>, top: i32, size: vec2<i32>, layer: vec4<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     var weights = 0.0;
-    // (`RAINCHECK_RT_AB`'s `strands` taken out: the pixel's own)
+    // A single lamp needs no spatial filter on glass or at zero softness.
+    {
+        let q = hp;
+        let here = textureLoad(layer_lamps_tex, q, 0);
+        if (here.a > 0.0 && here.a < 0.5) { return here.rgb; }
+    }
     let reach = select(2, 0, (u32(params.changes.w) & 4u) != 0u);
     let near_by = max(LAYER_REACH, 0.01 * layer.z);
     for (var y = -reach; y <= reach; y++) {
@@ -1354,7 +1362,7 @@ fn layer_lamps_at(hp: vec2<i32>, top: i32, size: vec2<i32>, layer: vec4<f32>) ->
             let lamps = textureLoad(layer_lamps_tex, q, 0);
             if (lamps.a < 0.5) { continue; }
             let other = textureLoad(layer_surface, q, 0);
-            if (direct_only_layer(other.w) != direct_only_layer(layer.w)) { continue; }
+            if (direct_only_layer(other.w) != direct_only_layer(layer.w) || (other.w < -1024.0) != (layer.w < -1024.0)) { continue; }
             let w = (1.0 - smoothstep(near_by, 2.0 * near_by, abs(other.z - layer.z)))
                 * select(1.0, 0.5, abs(x) == 2) * select(1.0, 0.5, abs(y) == 2);
             sum += lamps.rgb * w;
@@ -1365,14 +1373,9 @@ fn layer_lamps_at(hp: vec2<i32>, top: i32, size: vec2<i32>, layer: vec4<f32>) ->
     return sum / weights;
 }
 
-// Whether the layer at pixel `hp` of the layers' image is seen: the view's
-// own pixel there may be a nearer solid surface.
-fn layer_seen(layer: vec4<f32>, px: vec2<i32>) -> bool {
-    if (layer.z <= 0.0) { return false; }
-    let depth = textureLoad(depth_tex, px, 0);
-    return depth <= 0.0 || length(from_eye(px, depth)) + max(0.03, 0.01 * layer.z) >= layer.z;
-}
-
+// fs_sky_layer already rejected occluded fragments using opaque depth.
+// Testing the blended depth here would erase the rear receiver in blocks
+// wherever a foreground strand contributed to the main shadow mask.
 // The lamps' rays from the layers, for `cs_layer_direct`.
 @compute @workgroup_size(8, 8)
 fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -1383,7 +1386,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let layer = layer_at(at);
     let uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(size);
     let px = min(vec2<i32>(uv * params.screen.xy), vec2<i32>(params.screen.xy) - 1);
-    if (!layer_seen(layer, px)) {
+    if (layer.z <= 0.0) {
         textureStore(out_layer_lamps, at, vec4<f32>(0.0));
         return;
     }
@@ -1406,7 +1409,8 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, flat, layer.z);
     var sent = vec3<f32>(0.0);
     var arrived = vec3<f32>(0.0);
-    let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+    let multiple = countOneBits(reaching.x) + countOneBits(reaching.y) > 1u;
+    let count = select(1u, 4u, params.tuning.x * params.alpha.x > 0.0 || multiple);
     let spread = (u32(params.changes.w) & 4u) == 0u;
     for (var r = 0u; r < count; r++) {
         let t = (f32(r)+0.5)/f32(count);
@@ -1414,12 +1418,12 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
         let i = weighted_light(pick.x, total, reaching, world, n);
         let tint = light_tint(i);
         var shift = 0.0;
-        let ray = light_ray(i, origin, flat, pick.yz, &shift);
+        let ray = light_ray(i, origin, flat, pick.yz, params.alpha.x, &shift);
         sent += tint;
         arrived += tint * ray.rgb;
     }
     let lamps = select(vec3<f32>(dot(arrived,LUMA)/max(dot(sent,LUMA),1e-6)), arrived/max(sent,vec3<f32>(1e-6)), sent > vec3<f32>(0.0));
-    textureStore(out_layer_lamps, at, vec4<f32>(lamps, 1.0));
+    textureStore(out_layer_lamps, at, vec4<f32>(lamps, select(1.0, 0.25, (layer.w < -1024.0 || params.alpha.x == 0.0) && !multiple)));
 }
 
 // Where ray `r` of four to the sun starts on a layer of face `flat`, met at
@@ -1458,7 +1462,7 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let layer = layer_at(at);
     let uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(size);
     let px = min(vec2<i32>(uv * params.screen.xy), vec2<i32>(params.screen.xy) - 1);
-    if (!layer_seen(layer, px)) {
+    if (layer.z <= 0.0) {
         textureStore(layer_lighting, at, vec4<u32>(0u));
         return;
     }
@@ -1471,7 +1475,8 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = vec4<f32>(0.0);
         // A stationary pattern on the disc keeps fractional shadows stable
         // without mixing this receiver into the background's temporal history.
-        let samples = select(1u, 4u, params.history.y > 0.0);
+        let radius = params.history.y * params.alpha.x;
+        let samples = select(1u, 4u, radius > 0.0);
         var far = 0.0;
         var shift = 0.0;
         // (`glass_tally_sun`: a counted pixel's glass rides along whatever
@@ -1484,7 +1489,7 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         for (; sent < samples; sent++) {
             let r = ((sent & 1u) << 1u) | (sent >> 1u);
             let disk = vec2<f32>((f32(r)+0.5)/f32(samples), fract(f32(r)*0.618034));
-            let dir = sun_direction(params.sun.xyz, params.history.y, disk);
+            let dir = sun_direction(params.sun.xyz, radius, disk);
             var start = world;
             if (samples > 1u) { start = params.camera.xyz + layer_point(ndc, size, layer.z, flat, r); }
             glass_weighed = 0u;
@@ -1500,7 +1505,9 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     if (params.mode.x > 0.0) { lamps = layer_lamps_at(at, layer_row(at), size, layer); }
     var ao = 1.0;
     if (!direct_only_layer(layer.w)) { ao = layer_ambient(px,world,flat); }
-    textureStore(layer_lighting, at, vec4<u32>(bitcast<u32>(layer.z), pack4x8unorm(sun), pack4x8unorm(vec4<f32>(lamps,ao)), select(0u,1u,direct_only_layer(layer.w)) | ((u32(params.changes.w) & 4u) >> 1u)));
+    let kind = select(0u, select(1u, 4u, layer.w < 0.0), direct_only_layer(layer.w));
+    let flags = kind | ((u32(params.changes.w) & 4u) >> 1u);
+    textureStore(layer_lighting, at, vec4<u32>(bitcast<u32>(layer.z), pack4x8unorm(sun), pack4x8unorm(vec4<f32>(lamps,ao)), flags));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1593,7 +1600,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
             var shift = 0.0;
-            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
+            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), 1.0, &shift);
             if (ray.w < 0.0) {
                 arrived |= 1u << r;
                 through[r] = ray.xyz;
@@ -2312,6 +2319,16 @@ fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f
     return mix(was, now, 1.0 / frames);
 }
 
+// The ray has already integrated the sun disc over time. A second
+// spatial average erases one-pixel gaps between strands. Use neighbouring
+// samples only when the centre received too little light for a stable ratio.
+fn resolved_transmission(kept: vec4<f32>, flags: u32) -> vec4<f32> {
+    if ((flags & 8u) != 0u && kept.a >= 0.05) {
+        return vec4<f32>(clamp(kept.rgb / kept.a, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+    return vec4<f32>(0.0);
+}
+
 // The colour the glass gives the sunlight that arrives at `pixel`: the
 // glass history's colour times the light over its light, over the pixels of its 3 × 3 on the same surface, which smooths what the
 // history's reprojection leaves of the rays' grain where the view moves.
@@ -2323,6 +2340,10 @@ fn glass_of(pixel: vec2<i32>) -> vec3<f32> {
     let centre = textureLoad(guide_now, pixel, 0);
     if (centre.z <= 0.0) {
         return vec3<f32>(1.0);
+    }
+    let resolved = resolved_transmission(textureLoad(glass_kept, pixel, 0), u32(params.changes.w));
+    if (resolved.w > 0.0) {
+        return resolved.rgb;
     }
     let n = unpack_normal(centre.xy);
     var colour = vec3<f32>(0.0);

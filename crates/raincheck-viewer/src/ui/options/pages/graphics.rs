@@ -336,6 +336,13 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("rt-blended-shadows-help"),
                 &field!(rt_blended_shadows),
             );
+            cx.slider(
+                tr!("rt-alpha-shadow-softness"),
+                tr!("rt-alpha-shadow-softness-help"),
+                &field!(rt_alpha_shadow_softness),
+                0.0..=2.0,
+                "×",
+            );
             cx.toggle(
                 tr!("ui-options-ray-traced-lights"),
                 tr!("ui-options-ray-traced-lights-help"),

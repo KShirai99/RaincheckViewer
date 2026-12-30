@@ -2,12 +2,13 @@
 
 # Raincheck Viewer 0.9.15
 
-Raincheck is an independent Second Life and OpenSim viewer maintained by Shirai Kanae.
+Raincheck is an independent Second Life and OpenSim viewer maintained by KShirai99.
 
 ## Graphics
 
 - Set **Maximum nearby lights** up to 256. Ray-traced local shadows have their own smaller budget.
 - On GPUs with ray queries, use **Blended alpha shadows** to let light through hair and translucent materials. In indirect lighting, adjust **Sky light kept in closed rooms** to control how much ambient light reaches interiors.
+- Adjust **Shadow softness on translucent surfaces** to sharpen shadows on hair, fabric and glass independently of opaque surfaces. Start at 1× to follow the sun and lamp settings, use 0× for hard edges or raise it to 2× for softer shadows.
 - For portraits, turn off MSAA, choose exact transparency and enable **Isolate blended alpha depth** under Depth of field. The viewer focuses translucent layers separately from the background. Cutout photos use the standard path.
 
 ## Privacy

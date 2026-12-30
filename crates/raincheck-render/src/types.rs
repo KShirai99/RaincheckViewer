@@ -1579,6 +1579,7 @@ pub struct RtTuning {
     /// 1 the real sun's (half a degree), 0 sharp.
     pub sun_softness: f32,
     pub blended_shadows: bool,
+    pub alpha_shadow_softness: f32,
     pub sky_kept: f32,
     /// The lamps' shadows' softness: their size, 1 as rt_lights.wgsl
     /// measures it from the prim (`light_size`), 0 sharp.
@@ -1629,6 +1630,7 @@ impl Default for RtTuning {
         RtTuning {
             sun_softness: 1.0,
             blended_shadows: false,
+            alpha_shadow_softness: 1.0,
             sky_kept: 1.0,
             lamp_softness: 1.0,
             lamps: 64,

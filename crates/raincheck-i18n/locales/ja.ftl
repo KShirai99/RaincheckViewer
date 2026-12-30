@@ -18116,6 +18116,8 @@ ui-options-dof-alpha-focus-help = 正確な透過処理では、背景と別に�
 rt-blended-shadows = アルファブレンドの影
 
 rt-blended-shadows-help = 髪や薄い布などのアルファブレンドテクスチャが、不透明度に応じた影を落とします。ライトのレイトレーシングが有効な場合は点光源も対象です。多数のレイヤーが重なると描画が遅くなることがあります。オフにすると標準の不透明度のしきい値に戻ります。
+rt-alpha-shadow-softness = 半透明面に落ちる影の柔らかさ
+rt-alpha-shadow-softness-help = 半透明面に落ちる太陽とライトの影を調整します。0倍で輪郭がくっきりし、1倍で太陽とライトの設定に従います。
 
 ui-options-gi-sky-kept = 閉じた部屋に残す空の光
 

@@ -3536,6 +3536,7 @@ struct LightsU {
     /// (`history_cap`)
     sun: [f32; 4],
     history: [f32; 4],
+    alpha: [f32; 4],
 }
 
 /// A light of the frame's list (must match `Light` in rt_lights.wgsl).
@@ -8254,7 +8255,13 @@ impl RtShadows {
                 changed.count as f32,
                 0.0,
                 changed.flags()[2],
-                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
+                // The filter only binds group zero, so it cannot read tex_clock.
+                f32::from(
+                    u8::from(self.glass.lamps_apart())
+                        + 2 * u8::from(self.glass.more_apart())
+                        + 4 * u8::from(ab_strands_off())
+                        + 8 * u8::from(self.blended_shadows),
+                ),
             ],
             sets: [
                 light.light_sets.forward[0],
@@ -8276,6 +8283,7 @@ impl RtShadows {
                 ]
             },
             sun: self.sun.light,
+            alpha: [tuning.alpha_shadow_softness.clamp(0.0, 2.0), 0.0, 0.0, 0.0],
             history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
@@ -8636,7 +8644,13 @@ impl RtShadows {
     /// probes updated a frame and the reuse's neighbours (its grid,
     /// `RtTuning::gi_step`, is the targets').
     pub(crate) fn tune_gi(&mut self, tuning: crate::RtTuning) {
-        self.blended_shadows = tuning.blended_shadows;
+        if self.blended_shadows != tuning.blended_shadows {
+            self.blended_shadows = tuning.blended_shadows;
+            // The old visibility samples used a different opacity rule.
+            if let Some(lights) = self.lights.as_mut() {
+                lights.history_for = None;
+            }
+        }
         if let Some(g) = self.gi.as_mut() {
             g.probes.set_updates(tuning.gi_probe_updates);
             g.neighbours = gi_neighbours(tuning.gi_neighbours);
