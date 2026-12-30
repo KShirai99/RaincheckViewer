@@ -1,0 +1,7 @@
+*.rs text eol=lf
+*.wgsl text eol=lf
+*.sh text eol=lf
+*.r8 binary
+*.bin binary
+*.glb binary
+*.ftl text eol=lf

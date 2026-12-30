@@ -1,0 +1,98 @@
+name: Raincheck Viewer
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            suffix: '.exe'
+          - os: ubuntu-24.04
+            platform: linux-x64
+            suffix: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - run: rustup toolchain install --profile minimal --no-self-update
+      - name: Keep native compiler paths independent of the user profile
+        run: |
+          $cache = if ($IsWindows) { "$env:RUNNER_TEMP/cargo" } else { "/tmp/raincheck-cargo" }
+          "CARGO_HOME=$cache" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Build and verify package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTFLAGS = "--remap-path-prefix=$PWD=/raincheck --remap-path-prefix=$HOME=/home/build"
+          if ($IsLinux) {
+            $env:CFLAGS = "-ffile-prefix-map=$HOME=/home/build"
+            $env:CXXFLAGS = $env:CFLAGS
+          }
+          $env:CARGO_BUILD_JOBS = '3'
+          cargo build --locked --release -p raincheck-viewer
+          if ($LASTEXITCODE) { throw 'Viewer build failed' }
+          $exe = "target/release/raincheck-viewer${{ matrix.suffix }}"
+          $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and package version differ' }
+          $name = "Raincheck-Viewer-v$version-${{ matrix.platform }}"
+          ./scripts/package.ps1 -Exe $exe -Out $name
+          if ((Get-Content "$name/raincheck-install.json" -Raw | ConvertFrom-Json).version -ne $version) { throw 'Wrong executable version' }
+          python scripts/verify-package.py $name
+          if ($LASTEXITCODE) { throw "Package verification failed" }
+          New-Item -ItemType Directory dist | Out-Null
+          if ($IsWindows) {
+            $info = (Get-Item $exe).VersionInfo
+            if ($info.ProductVersion -ne $version -or $info.ProductName -ne 'Raincheck Viewer' -or $info.CompanyName -ne 'Shirai Kanae') { throw 'Invalid Windows resources' }
+            Compress-Archive $name "dist/$name.zip"
+          } else {
+            tar -czf "dist/$name.tar.gz" $name
+            if ($LASTEXITCODE) { throw 'Archive failed' }
+          }
+          Get-ChildItem dist -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding ascii
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: raincheck-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: raincheck-*
+          merge-multiple: true
+          path: dist
+      - name: Publish verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c *.sha256
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Raincheck Viewer $GITHUB_REF_NAME" --generate-notes

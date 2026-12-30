@@ -1,0 +1,17 @@
+// Raincheck LiveMesh for Maya: drag this file into a Maya viewport to install it.
+// It copies the raincheck_live_maya folder next to it into your Maya scripts
+// folder, adds a LiveMesh button to an "Raincheck" shelf and opens the window.
+
+global proc raincheckLiveMayaInstallAnchor() {}
+
+{
+    string $where = `whatIs raincheckLiveMayaInstallAnchor`;
+    string $file = `substitute "^Mel procedure found in: " $where ""`;
+    string $folder = dirname(fromNativePath($file));
+    $folder = substituteAllString($folder, "\\", "/");
+    $folder = substituteAllString($folder, "'", "\\'");
+    python("import sys\nif '" + $folder + "' not in sys.path: sys.path.insert(0, '" + $folder + "')");
+    // The extraction folder only serves this install: leaving it first in
+    // Python's path would let its files shadow modules for the session.
+    python("import importlib, sys, raincheck_live_maya_install\nimportlib.reload(raincheck_live_maya_install)\ntry:\n    raincheck_live_maya_install.install('" + $folder + "')\nfinally:\n    while '" + $folder + "' in sys.path: sys.path.remove('" + $folder + "')");
+}
