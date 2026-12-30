@@ -8,8 +8,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
-raincheck-proxy = { version = "0.9.15", path = "../raincheck-proxy" }
-raincheck-version = { version = "0.9.15", path = "../raincheck-version" }
+raincheck-proxy = { version = "0.9.16", path = "../raincheck-proxy" }
+raincheck-version = { version = "0.9.16", path = "../raincheck-version" }
 directories = "6.0.0"
 flate2 = "1.1.10"
 log = "0.4.34"

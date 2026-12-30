@@ -9,8 +9,8 @@ description = "Audio output engine for Raincheck Viewer: volume-channel mixer, p
 
 [dependencies]
 sonora = "0.2.0"
-raincheck-proxy = { version = "0.9.15", path = "../raincheck-proxy" }
-raincheck-version = { version = "0.9.15", path = "../raincheck-version" }
+raincheck-proxy = { version = "0.9.16", path = "../raincheck-proxy" }
+raincheck-version = { version = "0.9.16", path = "../raincheck-version" }
 # realtime: the device callbacks run in the multimedia scheduler's "Audio"
 # task (MMCSS) on Windows, and at realtime priority on the ALSA host on Linux,
 # so a busy viewer does not starve them. The PulseAudio host does not promote

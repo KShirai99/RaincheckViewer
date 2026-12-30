@@ -7,8 +7,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-raincheck-updater = { version = "0.9.15", path = "../raincheck-updater" }
-raincheck-i18n = { version = "0.9.15", path = "../raincheck-i18n" }
+raincheck-updater = { version = "0.9.16", path = "../raincheck-updater" }
+raincheck-i18n = { version = "0.9.16", path = "../raincheck-i18n" }
 anyhow = "1.0.104"
 # Embedded Blender image pixels; maintained MIT/Apache-2.0 codec.
 base64 = "0.23.1"
@@ -25,17 +25,17 @@ roxmltree = "0.21.1"
 # exe, every zone: the computer's is only known at run time). MIT/Apache-2.0.
 iana-time-zone = "0.1.65"
 chrono-tz = "0.10.4"
-raincheck-assets = { version = "0.9.15", path = "../raincheck-assets" }
-raincheck-audio = { version = "0.9.15", path = "../raincheck-audio" }
-raincheck-editor-sync = { version = "0.9.15", path = "../raincheck-editor-sync" }
-raincheck-llsd = { version = "0.9.15", path = "../raincheck-llsd" }
-raincheck-media = { version = "0.9.15", path = "../raincheck-media" }
-raincheck-net = { version = "0.9.15", path = "../raincheck-net" }
-raincheck-prim = { version = "0.9.15", path = "../raincheck-prim" }
-raincheck-proxy = { version = "0.9.15", path = "../raincheck-proxy" }
-raincheck-render = { version = "0.9.15", path = "../raincheck-render" }
-raincheck-voice = { version = "0.9.15", path = "../raincheck-voice" }
-raincheck-version = { version = "0.9.15", path = "../raincheck-version" }
+raincheck-assets = { version = "0.9.16", path = "../raincheck-assets" }
+raincheck-audio = { version = "0.9.16", path = "../raincheck-audio" }
+raincheck-editor-sync = { version = "0.9.16", path = "../raincheck-editor-sync" }
+raincheck-llsd = { version = "0.9.16", path = "../raincheck-llsd" }
+raincheck-media = { version = "0.9.16", path = "../raincheck-media" }
+raincheck-net = { version = "0.9.16", path = "../raincheck-net" }
+raincheck-prim = { version = "0.9.16", path = "../raincheck-prim" }
+raincheck-proxy = { version = "0.9.16", path = "../raincheck-proxy" }
+raincheck-render = { version = "0.9.16", path = "../raincheck-render" }
+raincheck-voice = { version = "0.9.16", path = "../raincheck-voice" }
+raincheck-version = { version = "0.9.16", path = "../raincheck-version" }
 crossbeam-channel = "0.5.17"
 directories = "6.0.0"
 # experimental: only makes egui::theme public (the text fields' size, theme.rs)

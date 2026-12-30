@@ -11,7 +11,7 @@ def check(folder: Path) -> None:
     for entry in folder.rglob("*"):
         if entry.suffix.lower() in {".pdb", ".dmp", ".dll", ".so"} or "dlss" in entry.name.lower():
             raise SystemExit(f"Unexpected release file: {entry.name}")
-    for name in ("LICENSE", "NOTICE.md", "THIRD-PARTY-LICENSES.md", "raincheck-install.json"):
+    for name in ("README.md", "assets/branding/raincheck-logo.png", "LICENSE", "NOTICE.md", "THIRD-PARTY-LICENSES.md", "raincheck-install.json"):
         if not (folder / name).is_file():
             raise SystemExit(f"Missing {name}")
 

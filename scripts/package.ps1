@@ -29,6 +29,10 @@ Get-ChildItem -LiteralPath $dictionaries -Directory -ErrorAction Stop | ForEach-
         Copy-Item -LiteralPath $license -Destination (Join-Path $dictionariesOut "$($_.Name)-LICENSE.txt") -ErrorAction Stop
     }
 }
+# Keep the Japanese guide's logo available offline.
+$branding = Join-Path $Out 'assets/branding'
+New-Item -ItemType Directory -Force -Path $branding -ErrorAction Stop | Out-Null
+Copy-Item -LiteralPath (Join-Path $Source 'assets/branding/raincheck-logo.png') -Destination $branding -ErrorAction Stop
 $docs = 'LICENSE', 'NOTICE.md', 'README.md', 'THIRD-PARTY-LICENSES.md', 'TRADEMARKS.md' | ForEach-Object { Join-Path $Source $_ }
 Copy-Item -LiteralPath $docs -Destination $Out -ErrorAction Stop
 # Linux (an executable without extension): the desktop entry and its icon,
