@@ -18429,6 +18429,8 @@ ui-options-dof-alpha-focus-help = Avec le tri exact, les surfaces transparentes 
 rt-blended-shadows = Ombres des textures en mode alpha fondu
 
 rt-blended-shadows-help = Les cheveux, les voilages et les autres textures en mode alpha fondu projettent des ombres selon leur opacité. Les lumières ponctuelles sont incluses si le lancer de rayons est activé pour les lumières. La superposition de nombreuses couches peut ralentir le rendu. Désactivez cette option pour rétablir le seuil d’opacité habituel.
+rt-alpha-shadow-softness = Douceur des ombres sur les surfaces translucides
+rt-alpha-shadow-softness-help = À 0× les contours sont nets. À 1× les réglages du soleil et des lampes s’appliquent.
 
 ui-options-gi-sky-kept = Lumière du ciel gardée dans les pièces fermées
 

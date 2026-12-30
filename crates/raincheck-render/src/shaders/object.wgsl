@@ -1474,11 +1474,19 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
 // The pipeline that draws the furthest see-through rigged surface of each
 // pixel, before the solid ones, in place of the nearest (`fs_sky_layer`).
 override FAR_LAYER: bool = false;
+// 髪越しのガラスにも、窓の位置で計算した影を使う。
+override PANE_LAYER: bool = false;
 // The least opacity that surface has (a hair's own faint edges tell nothing
 // of what it hangs before).
 const FAR_LAYER_ALPHA: f32 = 0.1;
 
-// The nearest fading surface that needs its own probe lighting. This
+// A translucent prim needs direct light at its own depth. Keep the
+// separate probe receiver for a fading texel of an otherwise solid face.
+fn pane_receiver(alpha: f32, mean: f32) -> bool {
+    return alpha >= 0.004 && alpha < SCREEN_SOLID_ALPHA && mean < SCREEN_SOLID_ALPHA;
+}
+
+// The nearest translucent surface that needs its own lighting. This
 // target has its own depth test; the opaque background keeps its lighting.
 @fragment
 fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -1490,18 +1498,20 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     let raw = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
     if (raw < 0.004 || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && raw < rec.params.w)) { discard; }
     let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
-    if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
+    if (!skinned && raw >= 1.0) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
     let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
-    if (FAR_LAYER) {
-        if (!fiber || raw < FAR_LAYER_ALPHA) { discard; }
-        // (none of those a solid surface hides)
-        let uv = in.motion_cur.xy / in.motion_cur.w * vec2<f32>(0.5, -0.5) + 0.5;
-        let size = vec2<i32>(textureDimensions(solid_depth));
-        let solid = textureLoad(solid_depth, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
-        if (in.clip.z < solid) { discard; }
-    }
-    if (!fiber) {
+    let pane = !skinned && traced_mode(TRACED_BLEND_DEPTH) && pane_receiver(raw, texture_mean * rec.base_color.a);
+    // Foreground strands must never displace the pane they reveal.
+    if (PANE_LAYER != pane) { discard; }
+    if (FAR_LAYER && (!fiber || raw < FAR_LAYER_ALPHA)) { discard; }
+    // Clip both layers against the opaque prepass before choosing their
+    // nearest and furthest fragments. The later RT depth includes blends.
+    let uv = in.motion_cur.xy / in.motion_cur.w * vec2<f32>(0.5, -0.5) + 0.5;
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let solid = textureLoad(depth_tex, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
+    if (in.clip.z < solid) { discard; }
+    if (!fiber && !pane) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
         if (alpha >= SCREEN_SOLID_ALPHA || room_mask_share(alpha, texture_mean * rec.base_color.a, 0.0) >= 1.0) { discard; }
@@ -1512,7 +1522,11 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     var flat = n;
     if (dot(face, face) > 0.0) { flat = normalize(select(-face, face, dot(n, face) >= 0.0)); }
     let bits = vec2<u32>(round(oct_encode(flat) * 31.0));
-    return vec4<f32>(oct_encode(n), distance(in.world_pos, frame.camera_pos.xyz), select(-1.0, 1.0, raw >= SCREEN_BLEND_ALPHA) * (1.0 + f32(bits.x | (bits.y << 5u) | select(0u, 1024u, fiber))));
+    // The sign on a direct-only receiver distinguishes hair (+) from
+    // world glass (-). Only probe receivers use it for AO coverage.
+    let code = 1.0 + f32(bits.x | (bits.y << 5u) | select(0u, 1024u, fiber || pane));
+    let positive = fiber || (!pane && raw >= SCREEN_BLEND_ALPHA);
+    return vec4<f32>(oct_encode(n), distance(in.world_pos, frame.camera_pos.xyz), select(-code, code, positive));
 }
 
 // What a blended face opaque to the eye adds to the encoded normal's y in
@@ -3154,6 +3168,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_lamps = vec3<f32>(1.0);
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
+    pane_direct = false;
     layer_confidence = 0.0;
     layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
@@ -3170,7 +3185,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         contact_share = max(select(0.0, share, frame_contact().y > 0.5), select(0.0, on, contact));
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
-        contact_glass = select(0.0, share, in_depth);
+        // A worn overlay (e.g. a skin gloss) needs the hair transmission
+        // of the skin it lies on as well as its solid shadow.
+        contact_glass = select(select(0.0, share, in_depth), contact_share, (rec.flags.x & FLAG_SKINNED) != 0u);
         if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH)) {
             let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
             if (traced_mode(TRACED_INDIRECT)) {
@@ -3196,26 +3213,31 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
-        if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
+        if (!fiber_direct && in_depth && share < 1.0 && !in_reflection_pass() &&
                 (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame_light_mode_z() & LOCAL_TRACED) != 0u))) {
             // The last mip gives the face's typical coverage, independent
-            // of zoom. A tinted or uniformly translucent pane keeps the
-            // room's light. A fading texel of solid fur gets its own light.
+            // of zoom. A uniform pane keeps the room's indirect light but
+            // receives direct shadows at its own depth. A fading texel of
+            // solid fur gets both from the foreground guide.
             let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
-            traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
-            if (traced_room_share < 1.0 && traced_mode(TRACED_BLEND_DEPTH)) {
-                read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
-            }
-            if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
-                layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
-                // A layer that lies on the solid surface of its pixel (a
-                // shell of fur, a layer of clothing) sees what that surface
-                // sees, as its own rays say. The probes' answer for the
-                // layer, metres apart, differs from it in a niche or under
-                // a roof, and the layer's fading patches showed on the skin.
-                let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
-                if (lies > 0.0) {
-                    layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
+            if (traced_mode(TRACED_BLEND_DEPTH) && (rec.flags.x & FLAG_SKINNED) == 0u && pane_receiver(m.color.a, mean_alpha)) {
+                read_pane_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz), share);
+            } else if (screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA) {
+                traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
+                if (traced_room_share < 1.0 && traced_mode(TRACED_BLEND_DEPTH)) {
+                    read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+                }
+                if (traced_room_share < 1.0 && traced_mode(TRACED_INDIRECT)) {
+                    layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+                    // A layer that lies on the solid surface of its pixel (a
+                    // shell of fur, a layer of clothing) sees what that surface
+                    // sees, as its own rays say. The probes' answer for the
+                    // layer, metres apart, differs from it in a niche or under
+                    // a roof, and the layer's fading patches showed on the skin.
+                    let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                    if (lies > 0.0) {
+                        layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
+                    }
                 }
             }
         }
@@ -3892,7 +3914,7 @@ struct BlendOrderInfo {
     // where the second target of the pass holds no more (`BlendOnce`)
     shift: u32,
     // an alpha of this many 255ths or less takes no slot (`BLEND_FAINT` or
-    // more: `blend_exact::Precision`)
+    // more). Zero selects isolated lens collection.
     faint: u32,
 };
 
@@ -4269,14 +4291,17 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     light = blend_finite(light);
     let cover = f32(a8) / 255.0;
-    if (shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
+    // 髪の裏のガラスも、ぼかした後は隣のピクセルに届く。
+    let isolated = blend_order.faint == 0u;
+    if (!isolated && shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
         // opaque: it hides all that lies under it
         atomicMax(&blend_front[head + BLEND_HEAD_CUT], key);
     }
     // of the front: one that shows enough or glows (a halo is a glow with
     // next to no alpha). Its slot is that of its rank of arrival: one of
     // the pixel's own, then of its pages.
-    if ((shows && a8 > max(blend_order.faint, BLEND_FAINT)) || glow8 > BLEND_FAINT_GLOW) {
+    let faint = select(max(blend_order.faint, BLEND_FAINT), 0u, isolated);
+    if ((shows && a8 > faint) || glow8 > BLEND_FAINT_GLOW) {
         let rank = atomicAdd(&blend_front[head + BLEND_HEAD_COUNT], 1u) & BLEND_COUNT_MASK;
         // (a place of 0 is a slot of a page that no fragment took)
         let filed = max(key | a8, 1u);
@@ -5412,17 +5437,22 @@ fn vs_shadow(in: VsIn) -> ShadowOut {
     return out;
 }
 
-// Transparent texels cast no shadow; semi-transparent texels use alternating
-// shadow-map columns. Opaque material modes ignore the texture alpha.
-// Blended faces (a blended face that is also alpha-tested casts like a
-// blended one), as LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1)
-// draws them:
-// - static: shadowAlphaMaskF.glsl with ALPHA_BLEND_CUTOFF, the texture alpha
-//   first (a pane under 0.598 casts nothing, its opaque frame does), then
-//   times the face alpha: none under 0.05, dithered under 0.88;
-// - glTF: pbrShadowAlphaBlendF.glsl, the same without the texture test;
-// - rigged and avatars: dithered under 0.598, as avatarAlphaShadowF.glsl
-//   (LLDrawPoolAvatar::renderShadow).
+fn blend_casts(flags: vec4<u32>, tex_alpha: f32, alpha: f32, hole: bool) -> bool {
+    let pbr = (flags.x & FLAG_PBR) != 0u;
+    let system_avatar = (flags.x & FLAG_SKINNED) != 0u && (flags.w & FLAG_OBJECT_MASK_PICK) == 0u;
+    if (!pbr && !system_avatar && tex_alpha < 0.598) { return false; }
+    if (alpha < 0.05) { return false; }
+    let cutoff = select(0.88, 0.598, system_avatar);
+    return !hole || alpha >= cutoff;
+}
+
+// Transparent texels cast no shadow; semi-transparent texels take one texel
+// of the shadow map in two, as the squares of a chessboard. The Second Life
+// viewer takes one column in two and blurs its shadows on the screen; the
+// filter of `cascade_shadow` leaves a quarter of such columns, seen as
+// stripes in the shadow of a glass railing, and next to nothing of the
+// squares. Opaque material modes ignore the texture alpha; blended faces
+// follow `blend_casts`.
 @fragment
 fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
@@ -5463,12 +5493,8 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
         if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
             if (alpha < rec.params.w) { discard; }
         } else {
-            let pbr = (rec.flags.x & FLAG_PBR) != 0u;
-            let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
-            if (!pbr && !skinned && tex_alpha < 0.598) { discard; }
-            if (alpha < 0.05) { discard; }
-            let cutoff = select(0.88, 0.598, skinned && !pbr);
-            if (alpha < cutoff && (u32(in.clip.x) % 2u) == 0u) { discard; }
+            let hole = ((u32(in.clip.x) + u32(in.clip.y)) % 2u) == 0u;
+            if (!blend_casts(rec.flags, tex_alpha, alpha, hole)) { discard; }
         }
     }
 }

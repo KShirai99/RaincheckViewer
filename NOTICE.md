@@ -3,7 +3,7 @@
 Copyright © 2026 the Aurora Viewer contributors (the authors in the project's
 Git history).
 
-Raincheck Viewer is a modified distribution by Shirai Kanae, 30 December 2026.
+Raincheck Viewer is a modified distribution by KShirai99, 30 December 2026.
 It incorporates rendering changes from the local MKII source and the
 256-light patch by RheaMercury (upstream pull request 3246). It uses the
 patched wgpu sources at ce9908adca12cd13ceed2e7525de5e267c732b15,

@@ -262,11 +262,17 @@ fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lyi
         return false;
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    // Masked hair often sits right next to blended cards on the same head.
+    // Give both the same contact range, including double-sided cutouts.
+    if (c.t >= WORN_CONTACT && is_strand(h)) {
+        return false;
+    }
+    if (c.front_face && !two_sided(h.record)) {
+        return false;
+    }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
     return abs(dot(s.normal, flat)) > LAYER_TURN;
 }
-
-// The cosine of the most a layer lying on a surface may be turned from it.
 const LAYER_TURN: f32 = 0.9;
 
 // What a pane of glass (the candidate `c` of a sun ray, as `lies_on`)

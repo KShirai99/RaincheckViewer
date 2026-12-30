@@ -642,13 +642,13 @@ fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
     let source = String::from(
         "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
 var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
-var<private> tag:u32;\nvar<private> traced_room_share:f32;
+var<private> tag:u32;\nvar<private> traced_room_share:f32;\nvar<private> pane_direct:bool;\nvar<private> contact_share:f32;
 fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}\nfn local_traced(p:vec2<f32>)->bool{return true;}
 fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcast<u32>(1.0),0xffffffffu,pack4x8unorm(vec4<f32>(0.25)),tag),q.x==0);}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
             .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
-            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,6u)")
         + &shader_function(&common, "local_share", &[])
             .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
             .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.0)")
@@ -673,8 +673,87 @@ fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcas
     }
 }
 
+/// Adjacent pixels of a half-transparent prim receive distinct sun
+/// shadows. A pane behind it cannot borrow them, nor can a strand.
+#[test]
+fn translucent_prims_receive_their_own_sharp_shadows_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = shader_function(&object, "pane_receiver", &[]).replace("SCREEN_SOLID_ALPHA", "0.95")
+        + "var<private> layer_sun:vec4<f32>;
+var<private> layer_lamps:vec3<f32>;
+var<private> has_layer_direct:bool;
+var<private> tag:u32;
+var<private> pane_direct:bool;
+var<private> fiber_direct:bool;
+var<private> layer_lamp_share:f32;
+var<private> contact_share:f32;
+var<private> contact_glass:f32;
+var<private> traced_room_share:f32=1.0;
+fn local_traced(p:vec2<f32>)->bool{return true;}
+fn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}
+fn sample_at(p:vec2<i32>)->vec4<u32>{
+    // The first two receivers are hair, even where the window is visible.
+    if (p.y<8) {return vec4<u32>(bitcast<u32>(1.0),0u,0u,1u);}
+    return vec4<u32>(bitcast<u32>(2.0),select(0u,0xffffffffu,p.x>=2),pack4x8unorm(vec4<f32>(0.2)),tag);
+}\n" + &shader_function(&common, "read_pane_direct", &[])
+        .replace("textureLoad(layer_direct_tex, p, 0)", "sample_at(p)")
+        .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(4u,12u)")
+        + &shader_function(&common, "local_share", &[])
+            .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
+            .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.8)")
+        + "fn rule(v:vec4<f32>)->f32 {
+            tag=u32(v.z);
+            let pos=vec2<f32>(v.x,1.5);
+            if (pane_receiver(abs(v.w),abs(v.w))) {read_pane_direct(pos,v.y,0.0);}
+            if (v.w<0.0) {return local_share(pos).r + traced_room_share;}
+            return select(-1.0,layer_sun.w,has_layer_direct);
+        }";
+    let cases = [
+        ([1.5, 2.0, 4.0, 0.5], 0.0),
+        ([2.5, 2.0, 4.0, 0.5], 1.0),
+        ([1.5, 2.2, 4.0, 0.5], -1.0),
+        ([1.5, 2.0, 1.0, 0.5], -1.0),
+        ([1.5, 2.0, 4.0, 1.0], -1.0),
+        ([1.5, 2.0, 4.0, 0.0], -1.0),
+        // The lamp changes at a depth mismatch. The room share stays 1 in both cases.
+        ([1.5, 2.0, 4.0, -0.5], 1.2),
+        ([1.5, 2.2, 4.0, -0.5], 1.8),
+    ];
+    let Some(values) = evaluate(&source, &cases.map(|c| c.0)) else {
+        return;
+    };
+    for ((input, expected), actual) in cases.into_iter().zip(values) {
+        assert!((actual - expected).abs() < 0.001, "{input:?}: {actual}");
+    }
+}
+
+#[test]
+fn translucent_receivers_use_opaque_depth_before_layer_selection() {
+    let renderer = include_str!("renderer.rs");
+    let draw = renderer
+        .split_once("let mut draw_layer =")
+        .unwrap()
+        .1
+        .split_once("pass.set_viewport")
+        .unwrap()
+        .1;
+    assert!(draw.split_once("draw_sided").unwrap().0.contains("&self.groups.solid"));
+    let object = include_str!("shaders/object.wgsl");
+    let receiver = shader_function(object, "fs_sky_layer", &[]);
+    assert!(receiver.contains("if (PANE_LAYER != pane) { discard; }"));
+    assert!(receiver.contains("textureLoad(depth_tex,"));
+    assert!(receiver.contains("if (in.clip.z < solid) { discard; }"));
+    let lights = include_str!("shaders/rt_lights.wgsl");
+    for pass in ["cs_layer_lamps", "cs_layer_direct"] {
+        let shader = shader_function(lights, pass, &[]);
+        assert!(shader.contains("if (layer.z <= 0.0)"));
+        assert!(!shader.contains("layer_seen(") && !shader.contains("textureLoad(depth_tex,"));
+    }
+}
+
 /// What lies behind a strand (a top under a hair) takes the shadow traced
-/// on it, not the strand's: the lower half of the guide holds the furthest
+/// on it, not the strand's: the middle third of the guide holds the furthest
 /// see-through surface of each pixel. It took the strand's, and the hair's
 /// shadow on it was gone wherever the hair was seen before it.
 #[test]
@@ -689,7 +768,7 @@ fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
             .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
-            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,6u)")
         + "fn rule(v:vec4<f32>)->f32 {read_layer_direct(vec2<f32>(1.0,v.x),v.y); return select(select(layer_lamps.r,layer_sun.w,v.z>0.5),layer_confidence,v.z>1.5);}";
     let mut inputs = Vec::new();
     // (its upper and its lower end: neither half reads the other's rows)
@@ -709,6 +788,85 @@ fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>
     }
     let (near, far) = (values[24], values[25]);
     assert!(0.3 < near && near < 0.5 && (near + far - 1.0).abs() < 0.01, "{values:?}");
+
+    // A second receiver just 2 cm behind a strand still takes its own
+    // lighting, even though both depths pass the broad surface test.
+    let close = source.replace("select(1.0,1.3,top)", "select(1.0,1.02,top)");
+    let inputs = [[1.0, 1.02, 0.0, 0.0], [1.0, 1.02, 1.0, 0.0], [1.0, 1.02, 2.0, 0.0]];
+    let Some(values) = evaluate(&close, &inputs) else { return };
+    for (value, expected) in values.iter().zip([0.75, 0.6, 1.0]) {
+        assert!((value - expected).abs() < 0.01, "{values:?}");
+    }
+}
+
+#[test]
+fn blended_shadows_transmit_partial_coverage_on_gpu() {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "struct Met {t:f32,barycentrics:vec2<f32>}\nstruct Hit {record:u32,primitive:u32}
+var<private> tex_clock:vec4<u32>;
+fn uv_at(record:u32,primitive:u32,b:vec2<f32>)->vec2<f32>{return b;}
+fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1.0,1.0,uv.x);}
+fn glass_casts(record:u32,alpha:f32)->bool{return alpha>=0.598;}\n",
+    ) + &shader_function(&common, "blended_shadows", &[])
+        + &shader_function(&common, "strand_weight", &["WORN_CONTACT"])
+        + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
+        + &shader_function(&common, "strand_shadow", &[]).replace("RayIntersection", "Met")
+        + &shader_function(&common, "pane_leaves", &[])
+        + "fn rule(v:vec4<f32>)->f32 {
+            tex_clock.w=u32(v.w);
+            var light=vec3<f32>(1.0);
+            if (v.z<0.0) {return pane_leaves(0u,vec2<f32>(v.x,0.0)).x;}
+            for(var i=0;i<2;i++){
+                if(strand_shadow(Met(v.z,vec2<f32>(v[i],0.0)),Hit(0u,0u),&light)){return 0.0;}
+            }
+            return light.x;
+        }";
+    let cases = [
+        ([0.25, 0.5, 1.0, 32.0], 0.375),
+        ([0.5, 0.25, 1.0, 32.0], 0.375),
+        ([0.25, 0.5, 1.0, 0.0], 1.0),
+        ([0.8, 0.0, 1.0, 0.0], 0.0),
+        ([0.8, 0.0, 1.0, 32.0], 0.2),
+        ([1.0, 1.0, 0.0005, 32.0], 1.0),
+        ([0.5, 0.0, 0.0025, 32.0], 0.75),
+        ([0.5, 0.5, 0.01, 32.0], 0.25),
+        ([0.25, 0.0, -1.0, 32.0], 0.75),
+        ([0.25, 0.0, -1.0, 0.0], 1.0),
+    ];
+    let Some(values) = evaluate(&source, &cases.map(|c| c.0)) else {
+        return;
+    };
+    for ((input, expected), actual) in cases.into_iter().zip(values) {
+        assert!((actual - expected).abs() < 0.001, "{input:?}: {actual}");
+    }
+}
+
+/// An isolated strand or gap keeps its own transmission. Only a poorly
+/// sampled pixel or the default glass mode needs neighbouring pixels.
+#[test]
+fn blended_transmission_preserves_pixel_detail_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    let source = shader_function(&lights, "resolved_transmission", &[])
+        + "fn rule(v:vec4<f32>)->f32 {
+            let r = resolved_transmission(vec4<f32>(v.xxx,v.y),u32(v.z));
+            return select(-1.0,r.x,r.w>0.0);
+        }";
+    let cases = [
+        ([0.0, 1.0, 8.0, 0.0], 0.0),
+        ([1.0, 1.0, 8.0, 0.0], 1.0),
+        ([0.125, 0.5, 15.0, 0.0], 0.25),
+        ([0.025, 0.05, 8.0, 0.0], 0.5),
+        ([0.025, 0.049, 8.0, 0.0], -1.0),
+        ([0.0, 0.0, 8.0, 0.0], -1.0),
+        ([0.125, 0.5, 7.0, 0.0], -1.0),
+    ];
+    let Some(values) = evaluate(&source, &cases.map(|c| c.0)) else {
+        return;
+    };
+    for ((input, expected), actual) in cases.into_iter().zip(values) {
+        assert!((actual - expected).abs() < 0.001, "{input:?}: {actual}");
+    }
 }
 
 /// A worn strand stops a shadow ray where its texture is over the Second
@@ -720,25 +878,82 @@ fn a_strand_stops_the_rays_that_meet_its_dense_texels_gpu() {
         "struct Met {t:f32,barycentrics:vec2<f32>}\nstruct Hit {record:u32,primitive:u32}
 fn uv_at(record:u32,primitive:u32,b:vec2<f32>)->vec2<f32>{return b;}
 fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1.0,1.0,uv.x);}\n",
-    ) + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
-        + "fn rule(v:vec4<f32>)->f32 {return select(0.0,1.0,strand_stops(Met(v.x,vec2<f32>(v.y,0.0)),Hit(0u,0u),v.z));}";
-    // (how far along the ray, its opacity, how far what lies on it is)
+    ) + &shader_function(&common, "strand_weight", &["WORN_CONTACT"])
+        + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
+        + "fn rule(v:vec4<f32>)->f32 {return select(0.0,1.0,strand_stops(Met(v.x,vec2<f32>(v.y,0.0)),Hit(0u,0u)));}";
+    // Distance from the lifted origin and opacity. Even a grazing ray
+    // sees a dense strand 5 mm away. No bias based on the face normal.
     let cases = [
-        ([1.0, 0.61, 0.06], 1.0),
-        ([1.0, 0.58, 0.06], 0.0),
-        // on the surface, whatever its opacity
-        ([0.014, 1.0, 0.06], 0.0),
-        // a little off it: the densest texels alone
-        ([0.0225, 0.85, 0.06], 1.0),
-        ([0.0225, 0.75, 0.06], 0.0),
-        ([0.031, 0.61, 0.06], 1.0),
-        // nothing lies on a surface turned from the light
-        ([0.01, 0.61, 0.0], 1.0),
+        ([1.0, 0.61], 1.0),
+        ([1.0, 0.58], 0.0),
+        ([0.0005, 1.0], 0.0),
+        ([0.0025, 0.85], 1.0),
+        ([0.0025, 0.75], 0.0),
+        ([0.005, 0.61], 1.0),
     ];
-    let inputs: Vec<[f32; 4]> = cases.iter().map(|([t, a, lying], _)| [*t, *a, *lying, 0.0]).collect();
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|([t, a], _)| [*t, *a, 0.0, 0.0]).collect();
     let Some(values) = evaluate(&source, &inputs) else { return };
     for ((case, expected), value) in cases.iter().zip(&values) {
         assert_eq!(value, expected, "{case:?}");
+    }
+}
+
+/// In the shadow maps a rigged mesh (hair, clothes) casts by its texture, as
+/// an unrigged one: the nearly clear parts of a hair's cards cast nothing,
+/// where they drew their whole shape on the face (AV-2880). The system
+/// avatar's own parts alone keep the avatar's rule.
+#[test]
+fn rigged_meshes_cast_by_their_texture_in_the_shadow_maps_gpu() {
+    use crate::types::flags::{OBJECT_MASK_PICK, PBR, SKINNED};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    // the four faces, with the bits the scene gives each of them
+    let faces = [
+        ("unrigged", 0, OBJECT_MASK_PICK),
+        ("rigged", SKINNED, OBJECT_MASK_PICK),
+        ("rigged glTF", SKINNED | PBR, OBJECT_MASK_PICK),
+        ("system avatar", SKINNED, 0),
+    ];
+    let words: Vec<String> = faces.iter().map(|(_, x, w)| format!("vec4<u32>({x}u,0u,0u,{w}u)")).collect();
+    let flags: String = ["FLAG_PBR", "FLAG_SKINNED", "FLAG_OBJECT_MASK_PICK"]
+        .iter()
+        .map(|name| {
+            let line = common.lines().find(|line| line.starts_with(&format!("const {name}:")));
+            format!("{}\n", line.expect("a flag of common.wgsl"))
+        })
+        .collect();
+    // 0 no shadow, 1 one texel in two, 2 a whole one
+    let source = flags
+        + &shader_function(&object, "blend_casts", &[])
+        + &format!(
+            "fn rule(v:vec4<f32>)->f32 {{
+    var faces=array<vec4<u32>,4>({});
+    let f=faces[u32(v.x)];
+    return select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,false))+select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,true));
+}}",
+            words.join(",")
+        );
+    // (the texture's opacity, the face's, and what each face casts there)
+    let cases = [
+        ([0.04, 1.0], [0.0, 0.0, 0.0, 0.0]),
+        ([0.1, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.59, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.61, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.87, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.89, 1.0], [2.0, 2.0, 2.0, 2.0]),
+        // a dense texture on a face made see-through
+        ([1.0, 0.5], [1.0, 1.0, 1.0, 1.0]),
+        ([1.0, 0.04], [0.0, 0.0, 0.0, 0.0]),
+    ];
+    let inputs: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|([texture, own], _)| (0..faces.len()).map(move |face| [face as f32, *texture, *own, 0.0]))
+        .collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for ((case, expected), values) in cases.iter().zip(values.chunks(faces.len())) {
+        for (((name, ..), expected), value) in faces.iter().zip(expected).zip(values) {
+            assert_eq!(value, expected, "{name}, texture and face opacity {case:?}");
+        }
     }
 }
 
@@ -748,16 +963,18 @@ fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1
 fn the_furthest_layer_is_traced_where_it_is_another_gpu() {
     let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
     // the nearest at 1 m (a strand, but in the last column); the furthest
-    // at 1.001 m, 1.3 m, none and 1.001 m
+    // at 1.001 m, 1.02 m, none and 1.001 m
     let source = String::from(
         "const LAYER_REACH:f32=0.03;
 fn direct_only_layer(w:f32)->bool {return w>0.5;}
 fn surface_at(q:vec2<i32>)->vec4<f32> {
     if (q.y<2) {return vec4<f32>(0.0,0.0,1.0,select(1.0,0.0,q.x==3));}
-    var far=array<f32,4>(1.001,1.3,0.0,1.001);
+    // Even at the same distance as hair, glass always keeps its own rays.
+    if (q.y>=4) {return vec4<f32>(0.0,0.0,1.0,-1025.0);}
+    var far=array<f32,4>(1.001,1.02,0.0,1.001);
     return vec4<f32>(0.0,0.0,far[q.x],1.0);
 }\n",
-    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,4u)")
+    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,6u)")
         + &shader_function(&lights, "layer_row", &[])
         + &shader_function(&lights, "layer_at", &[])
             .replace("textureLoad(layer_surface, at, 0)", "surface_at(at)")
@@ -766,11 +983,11 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
                 "surface_at(at-vec2<i32>(0,top))",
             )
         + "fn rule(v:vec4<f32>)->f32 {return layer_at(vec2<i32>(v.xy)).z;}";
-    let inputs: Vec<[f32; 4]> = (0..4).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
+    let inputs: Vec<[f32; 4]> = (0..6).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
     let Some(values) = evaluate(&source, &inputs) else { return };
-    let far = [0.0, 1.3, 0.0, 1.001];
+    let far = [0.0, 1.02, 0.0, 1.001];
     for (at, value) in values.iter().enumerate() {
-        let expected = if at < 8 { 1.0 } else { far[at % 4] };
+        let expected = if (8..16).contains(&at) { far[at % 4] } else { 1.0 };
         assert!((value - expected).abs() < 1e-5, "{values:?}");
     }
 }
@@ -817,6 +1034,7 @@ fn lamps_at(q:vec2<i32>)->vec4<f32> {
     if (scene==0u) {return vec4<f32>(vec3<f32>(dither),1.0);}
     if (scene==1u||scene==2u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.x>10)),1.0);}
     if (scene==4u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.y>=32)),1.0);}
+    if (scene==5u) {return vec4<f32>(vec3<f32>(dither),0.25);}
     return vec4<f32>(vec3<f32>(0.25),select(1.0,0.0,q.x>10));
 }
 fn surface_at(q:vec2<i32>)->vec4<f32> {
@@ -845,11 +1063,13 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
     // each side of where the image's two halves meet
     inputs.push([8.0, 31.0, 4.0, 0.0]);
     inputs.push([8.0, 32.0, 4.0, 0.0]);
+    // A single lamp at zero softness keeps the centre sample on hair.
+    inputs.push([8.0, 9.0, 5.0, 0.0]);
     let Some(values) = evaluate(&source, &inputs) else { return };
     for value in &values[..16] {
         assert!((value - 0.5).abs() < 1e-4, "{values:?}");
     }
-    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0, 0.25, 1.0]) {
+    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0, 0.25, 1.0, 1.0 / 15.0]) {
         assert!((value - expected).abs() < 1e-4, "{values:?}");
     }
 }
@@ -1958,51 +2178,9 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     );
     assert_eq!(
         renderer.matches("bind_mesh(&mut pass, &self.groups.solid);").count(),
-        1,
-        "the contact shadows' own solid depth"
+        2,
+        "contact shadows and translucent receivers both use the opaque prepass"
     );
     assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
     assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
-}
-
-#[test]
-fn blended_shadows_transmit_partial_coverage_on_gpu() {
-    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
-    let source = String::from(
-        "struct Met {t:f32,barycentrics:vec2<f32>}\nstruct Hit {record:u32,primitive:u32}
-var<private> tex_clock:vec4<u32>;
-fn uv_at(record:u32,primitive:u32,b:vec2<f32>)->vec2<f32>{return b;}
-fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1.0,1.0,uv.x);}
-fn glass_casts(record:u32,alpha:f32)->bool{return alpha>=0.598;}\n",
-    ) + &shader_function(&common, "blended_shadows", &[])
-        + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
-        + &shader_function(&common, "strand_shadow", &[]).replace("RayIntersection", "Met")
-        + &shader_function(&common, "pane_leaves", &[])
-        + "fn rule(v:vec4<f32>)->f32 {
-            tex_clock.w=u32(v.w);
-            var light=vec3<f32>(1.0);
-            if (v.z<0.0) {return pane_leaves(0u,vec2<f32>(v.x,0.0)).x;}
-            for(var i=0;i<2;i++){
-                if(strand_shadow(Met(v.z,vec2<f32>(v[i],0.0)),Hit(0u,0u),0.006666667,&light)){return 0.0;}
-            }
-            return light.x;
-        }";
-    let cases = [
-        ([0.25, 0.5, 1.0, 32.0], 0.375),
-        ([0.5, 0.25, 1.0, 32.0], 0.375),
-        ([0.25, 0.5, 1.0, 0.0], 1.0),
-        ([0.8, 0.0, 1.0, 0.0], 0.0),
-        ([0.8, 0.0, 1.0, 32.0], 0.2),
-        ([1.0, 1.0, 0.0005, 32.0], 1.0),
-        ([0.5, 0.0, 0.0025, 32.0], 0.75),
-        ([0.5, 0.5, 0.01, 32.0], 0.25),
-        ([0.25, 0.0, -1.0, 32.0], 0.75),
-        ([0.25, 0.0, -1.0, 0.0], 1.0),
-    ];
-    let Some(values) = evaluate(&source, &cases.map(|c| c.0)) else {
-        return;
-    };
-    for ((input, expected), actual) in cases.into_iter().zip(values) {
-        assert!((actual - expected).abs() < 0.001, "{input:?}: {actual}");
-    }
 }

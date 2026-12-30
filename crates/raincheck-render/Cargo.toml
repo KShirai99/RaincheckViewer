@@ -7,9 +7,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-raincheck-llsd = { version = "0.9.15", path = "../raincheck-llsd" }
+raincheck-llsd = { version = "0.9.16", path = "../raincheck-llsd" }
 # the viewer's number from its Git tag, told to Streamline (dlss.rs) with `dlss`
-raincheck-version = { version = "0.9.15", path = "../raincheck-version", optional = true }
+raincheck-version = { version = "0.9.16", path = "../raincheck-version", optional = true }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # the cloud noise file's zlib and checksum (clouds_noise.rs) and the Milky Way map's zlib (stars.rs), already built for raincheck-assets
 flate2 = "1.1.10"

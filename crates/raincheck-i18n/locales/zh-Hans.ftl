@@ -15226,6 +15226,8 @@ ui-options-dof-alpha-focus-help = Exact transparency focuses blended layers at t
 rt-blended-shadows = Blended alpha shadows
 
 rt-blended-shadows-help = Hair, sheer fabric and other blended textures cast shadows according to their opacity. Includes point lights when ray-traced lights are on. Many overlapping layers can slow rendering. Turn off to restore the standard opacity cutoff.
+rt-alpha-shadow-softness = 半透明表面的阴影柔和度
+rt-alpha-shadow-softness-help = 0× 时阴影边缘锐利，1× 时遵循阳光和灯光设置。
 
 ui-options-gi-sky-kept = Sky light kept in closed rooms
 

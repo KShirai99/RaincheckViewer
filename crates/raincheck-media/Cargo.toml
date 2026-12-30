@@ -8,7 +8,7 @@ publish.workspace = true
 description = "Media plugin host for Raincheck Viewer: drives SLPlugin media plugins (CEF web, LibVLC video) like LLPluginProcessParent / LLPluginClassMedia."
 
 [dependencies]
-raincheck-llsd = { version = "0.9.15", path = "../raincheck-llsd" }
+raincheck-llsd = { version = "0.9.16", path = "../raincheck-llsd" }
 log = "0.4.34"
 # The same native picker as the viewer, for CEF's blocking pick_file request.
 rfd = "0.17.2"

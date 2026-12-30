@@ -7,13 +7,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-raincheck-assets = { version = "0.9.15", path = "../raincheck-assets" }
-raincheck-i18n = { version = "0.9.15", path = "../raincheck-i18n" }
-raincheck-llsd = { version = "0.9.15", path = "../raincheck-llsd" }
-raincheck-msg = { version = "0.9.15", path = "../raincheck-msg" }
-raincheck-prim = { version = "0.9.15", path = "../raincheck-prim" }
-raincheck-proxy = { version = "0.9.15", path = "../raincheck-proxy" }
-raincheck-version = { version = "0.9.15", path = "../raincheck-version" }
+raincheck-assets = { version = "0.9.16", path = "../raincheck-assets" }
+raincheck-i18n = { version = "0.9.16", path = "../raincheck-i18n" }
+raincheck-llsd = { version = "0.9.16", path = "../raincheck-llsd" }
+raincheck-msg = { version = "0.9.16", path = "../raincheck-msg" }
+raincheck-prim = { version = "0.9.16", path = "../raincheck-prim" }
+raincheck-proxy = { version = "0.9.16", path = "../raincheck-proxy" }
+raincheck-version = { version = "0.9.16", path = "../raincheck-version" }
 base64 = "0.23.1"
 crossbeam-channel = "0.5.17"
 flate2 = "1.1.10"

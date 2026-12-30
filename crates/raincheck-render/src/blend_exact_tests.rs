@@ -1730,19 +1730,9 @@ fn the_glow_of_a_layer_is_dimmed_by_those_before_it_on_gpu() {
     }
 }
 
-#[test]
-fn isolated_lens_blurs_glass_behind_a_sharp_strand_on_gpu() {
-    let _gpu = crate::test_gpu::lock();
-    // One pixel wide transparent green strand at the focus plane. A second
-    // red stripe of glass sits behind the strand and extends to its right.
-    let code = shader_source().replace(
-        "return Material(records[v.record].base_color);",
-        "let x=u32(v.clip.x);let show=select(x==3u,x==3u||x==4u,v.record==0u);
-         return Material(select(vec4f(0),records[v.record].base_color,show));",
-    );
-    let Some(b) = Bench::with_source(POOL, false, code) else { return };
-    let layers = [layer([1., 0., 0.], 0.75, 0.1), layer([0., 1., 0.], 0.8, 0.5)];
-    b.draw(&layers, 0., Drawn::Together);
+// Read the HDR image as binary16 words. For these positive values the
+// words preserve order (0x3800 is one half).
+fn lens_image(b: &Bench, pass: &mut crate::alpha_lens::Lens, focus: f32) -> [[[u16; 4]; SIZE as usize]; SIZE as usize] {
     let format = wgpu::TextureFormat::Rgba16Float;
     let target = || {
         crate::renderer::make_view(
@@ -1757,57 +1747,77 @@ fn isolated_lens_blurs_glass_behind_a_sharp_strand_on_gpu() {
     };
     let (_, bg) = target();
     let (tex, out) = target();
-    let mut pass = crate::alpha_lens::Lens::new(&b.device, format);
-    for focus in [2.0, 10.0] {
-        let mut encoder = b.device.create_command_encoder(&Default::default());
-        let lens = crate::DepthOfField {
-            alpha_depth: true,
-            coc_scale: 4.,
-            focus,
-            focus_far: focus,
-            max_coc: 4.,
-            samples: 32,
-            debug: false,
-            peaking: None,
-        };
-        pass.draw(
-            &b.device,
-            &mut encoder,
-            &b.lists.read,
-            &bg,
-            &out,
-            glam::camera::rh::proj::directx::perspective_infinite_reverse(1., 1., 1.),
-            &lens,
-            (SIZE, SIZE),
-            format,
-        );
-        let read = b.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: crate::readback::readback_size(u64::from(SIZE) * 256),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &read,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: None,
-                },
+    let mut encoder = b.device.create_command_encoder(&Default::default());
+    let lens = crate::DepthOfField {
+        alpha_depth: true,
+        coc_scale: 4.,
+        focus,
+        focus_far: focus,
+        max_coc: 4.,
+        samples: 32,
+        debug: false,
+        peaking: None,
+    };
+    pass.draw(
+        &b.device,
+        &mut encoder,
+        &b.lists.read,
+        &bg,
+        &out,
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(1., 1., 1.),
+        &lens,
+        (SIZE, SIZE),
+    );
+    let read = b.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: crate::readback::readback_size(u64::from(SIZE) * 256),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
             },
-            tex.size(),
-        );
-        b.queue.submit([encoder.finish()]);
-        read.map_async(wgpu::MapMode::Read, .., |r| r.expect("lens pixels"));
-        b.device.poll(wgpu::PollType::wait_indefinitely()).expect("lens pass");
-        let buf = read.get_mapped_range(..).expect("lens row");
-        // Positive binary16 values preserve order. 0x3800 is one half.
-        let channel = |x: usize, c: usize| {
-            let i = 4 * 256 + x * 8 + c * 2;
-            u16::from_le_bytes([buf[i], buf[i + 1]])
-        };
+        },
+        tex.size(),
+    );
+    b.queue.submit([encoder.finish()]);
+    read.map_async(wgpu::MapMode::Read, .., |r| r.expect("lens pixels"));
+    b.device.poll(wgpu::PollType::wait_indefinitely()).expect("lens pass");
+    let buf = read.get_mapped_range(..).expect("lens image");
+    std::array::from_fn(|y| {
+        std::array::from_fn(|x| {
+            std::array::from_fn(|c| {
+                let i = y * 256 + x * 8 + c * 2;
+                u16::from_le_bytes([buf[i], buf[i + 1]])
+            })
+        })
+    })
+}
+
+#[test]
+fn isolated_lens_blurs_glass_behind_a_sharp_strand_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    // One pixel wide transparent green strand at the focus plane. A second
+    // red stripe of glass sits behind the strand and extends to its right.
+    let code = shader_source().replace(
+        "return Material(records[v.record].base_color);",
+        "let x=u32(v.clip.x);let show=select(x==3u,x==3u||x==4u,v.record==0u);
+         return Material(select(vec4f(0),records[v.record].base_color,show));",
+    );
+    let Some(b) = Bench::with_source(POOL, false, code) else { return };
+    let layers = [layer([1., 0., 0.], 0.75, 0.1), layer([0., 1., 0.], 0.8, 0.5)];
+    b.lists.set_isolated_lens(&b.queue);
+    b.draw(&layers, 0., Drawn::Together);
+    let mut pass = crate::alpha_lens::Lens::new(&b.device, wgpu::TextureFormat::Rgba16Float);
+    for focus in [2.0, 10.0] {
+        let image = lens_image(&b, &mut pass, focus);
+        let channel = |x: usize, c: usize| image[4][x][c];
         if focus > 5. {
             // Refocus on the glass. The former foreground is now the only
             // contributor outside the two covered pixels.
@@ -1825,5 +1835,76 @@ fn isolated_lens_blurs_glass_behind_a_sharp_strand_on_gpu() {
             "distant color must spread into the empty background"
         );
         assert!(channel(3, 0) < channel(4, 0), "sharp coverage must attenuate the distant blur");
+    }
+}
+
+#[test]
+fn isolated_lens_keeps_the_same_strand_blur_across_a_window_edge_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    // Both surfaces lie behind the 2 m focus. The 2.5 m strand has a
+    // 0.8 px radius even where the 10 m window has a 3.2 px radius.
+    let code = shader_source().replace(
+        "return Material(records[v.record].base_color);",
+        "let show = select(u32(v.clip.x) == 3u, v.clip.y >= 4.0, v.record == 0u);
+         return Material(select(vec4f(0), records[v.record].base_color, show));",
+    );
+    let Some(b) = Bench::with_source(POOL, false, code) else { return };
+    let layers = [layer([1., 0., 0.], 0.75, 0.1), layer([0., 1., 0.], 0.8, 0.4)];
+    b.lists.set_isolated_lens(&b.queue);
+    b.draw(&layers, 0., Drawn::Together);
+    let mut pass = crate::alpha_lens::Lens::new(&b.device, wgpu::TextureFormat::Rgba16Float);
+    let image = lens_image(&b, &mut pass, 2.0);
+    let above = image[3][3][1];
+    let below = image[4][3][1];
+    assert!(above > 0x3400 && above.abs_diff(below) <= 4, "strand at the window edge: {above:#x}, {below:#x}");
+    assert!(image[3][5][0] > 0 && image[3][5][0] < image[4][5][0], "the window still blurs across its edge");
+}
+
+#[test]
+fn isolated_lens_keeps_glass_behind_an_opaque_strand_for_neighbouring_pixels_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    // The strand covers the window at x=3. Adjacent pixels still gather
+    // the glass at x=3 when the window is defocused.
+    let code = shader_source().replace(
+        "return Material(records[v.record].base_color);",
+        "let show = v.record == 1u || u32(v.clip.x) == 3u;
+         return Material(select(vec4f(0), records[v.record].base_color, show));",
+    );
+    let Some(b) = Bench::with_source(POOL, false, code) else { return };
+    let layers = [layer([0., 1., 0.], 1.0, 0.5), layer([1., 0., 0.], 0.75, 0.1)];
+    b.lists.set_isolated_lens(&b.queue);
+    b.draw(&layers, 0., Drawn::Apart);
+    let mut pass = crate::alpha_lens::Lens::new(&b.device, wgpu::TextureFormat::Rgba16Float);
+    let image = lens_image(&b, &mut pass, 2.0);
+    let row = image[4];
+    assert_eq!(row[3][0], 0, "the window must stay hidden by the sharp strand");
+    assert!(row[3][1] > 0x3800);
+    let glass = row[7][0];
+    assert!(glass > 0x3800);
+    for x in [2, 4] {
+        assert!(row[x][0].abs_diff(glass) <= 4, "dark fringe at x={x}: {row:?}");
+    }
+}
+
+#[test]
+fn isolated_lens_separates_faint_hair_and_glass_beyond_the_inline_slots_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    let code = shader_source().replace(
+        "return Material(records[v.record].base_color);",
+        "return Material(select(vec4f(0), records[v.record].base_color, u32(v.clip.x) == 3u));",
+    );
+    let Some(b) = Bench::with_source(POOL, false, code) else { return };
+    // Each fragment is below the usual haze threshold. Combining their
+    // colours before focusing would keep the red glass on the sharp strand.
+    let mut layers = vec![layer([0., 1., 0.], 0.025, 0.5); SLOTS as usize + 1];
+    layers.push(layer([1., 0., 0.], 0.025, 0.1));
+    b.lists.set_isolated_lens(&b.queue);
+    b.draw(&layers, 0., Drawn::Apart);
+    let mut pass = crate::alpha_lens::Lens::new(&b.device, wgpu::TextureFormat::Rgba16Float);
+    let row = lens_image(&b, &mut pass, 2.0)[4];
+    assert!(row[3][1] > 0x3000, "coverage from every strand: {row:?}");
+    for x in [2, 4] {
+        assert_eq!(row[x][1], 0, "focused strands stay sharp");
+        assert!(row[x][0] > 0, "glass still spreads beyond the strand: {row:?}");
     }
 }

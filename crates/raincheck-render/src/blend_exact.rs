@@ -468,6 +468,12 @@ impl Lists {
         }
     }
 
+    /// Zero is reserved for the isolated lens. Even faint strands need
+    /// their own depth and must not hide samples of a defocused window.
+    pub fn set_isolated_lens(&self, queue: &wgpu::Queue) {
+        self.set_faint(queue, 0);
+    }
+
     /// The faintest alpha that takes a slot in the views to come
     /// (`BlendPrecision::faint`).
     pub fn set_faint(&self, queue: &wgpu::Queue, faint: u32) {

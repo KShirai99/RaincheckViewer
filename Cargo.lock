@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-assets"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "raincheck-llsd",
  "base64 0.23.1",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-audio"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "raincheck-proxy",
  "raincheck-version",
@@ -563,11 +563,11 @@ dependencies = [
 
 [[package]]
 name = "raincheck-build-gate"
-version = "0.9.15"
+version = "0.9.16"
 
 [[package]]
 name = "raincheck-editor-sync"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "futures-util",
  "getrandom 0.3.4",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-i18n"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-llsd"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-media"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "raincheck-llsd",
  "env_logger",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-msg"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "glam 0.34.3",
  "thiserror 2.0.21",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-net"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "raincheck-assets",
  "raincheck-i18n",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-prim"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "glam 0.34.3",
  "uuid",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-proxy"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "log",
  "reqwest",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-render"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ash",
  "raincheck-assets",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-updater"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "anyhow",
  "raincheck-proxy",
@@ -735,14 +735,14 @@ dependencies = [
 
 [[package]]
 name = "raincheck-version"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "semver",
 ]
 
 [[package]]
 name = "raincheck-viewer"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "anyhow",
  "arboard",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "raincheck-voice"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "async-trait",
  "raincheck-audio",

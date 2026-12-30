@@ -10,8 +10,8 @@ description = "Second Life WebRTC voice client for Raincheck Viewer (receive and
 [dependencies]
 # webrtc 0.21 callbacks are an `#[async_trait]` handler trait.
 async-trait = "0.1.92"
-raincheck-audio = { version = "0.9.15", path = "../raincheck-audio" }
-raincheck-llsd = { version = "0.9.15", path = "../raincheck-llsd" }
+raincheck-audio = { version = "0.9.16", path = "../raincheck-audio" }
+raincheck-llsd = { version = "0.9.16", path = "../raincheck-llsd" }
 bytes = "1"
 glam = "0.34.1"
 log = "0.4.34"

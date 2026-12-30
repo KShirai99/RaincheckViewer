@@ -3,6 +3,9 @@
 use crate::pipeline_cache::CachedPipelines;
 use wgpu::util::DeviceExt;
 
+// Four colours in the same RGB9E5 encoding as the exact slots, plus
+// coverage and radius as half floats. The two targets stay within 32 B/px.
+const PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const MIX: &str = include_str!("shaders/alpha_lens.wgsl");
 pub(crate) fn source() -> String {
     let mut code = crate::blend_exact::order_source().replace("@group(3)", "@group(0)");
@@ -36,7 +39,7 @@ pub(crate) struct Lens {
     merge: wgpu::RenderPipeline,
     params: wgpu::BindGroupLayout,
     layers: wgpu::BindGroupLayout,
-    images: Option<((u32, u32), [wgpu::TextureView; 4])>,
+    images: Option<((u32, u32), [wgpu::TextureView; 2])>,
 }
 
 impl Lens {
@@ -55,12 +58,16 @@ impl Lens {
                 count: None,
             }],
         });
-        let entries: [_; 5] = std::array::from_fn(|i| crate::dof::tex(i as u32, wgpu::TextureSampleType::Float { filterable: false }));
+        let entries = [
+            crate::dof::tex(0, wgpu::TextureSampleType::Uint),
+            crate::dof::tex(1, wgpu::TextureSampleType::Uint),
+            crate::dof::tex(2, wgpu::TextureSampleType::Float { filterable: false }),
+        ];
         let layers = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("alpha layers"),
             entries: &entries,
         });
-        let make = |code: String, group: &wgpu::BindGroupLayout, name: &str, n: usize| {
+        let make = |code: String, group: &wgpu::BindGroupLayout, name: &str, format, n: usize| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),
                 source: wgpu::ShaderSource::Wgsl(code.into()),
@@ -72,7 +79,7 @@ impl Lens {
             });
             let targets = vec![
                 Some(wgpu::ColorTargetState {
-                    format: hdr,
+                    format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL
                 });
@@ -101,8 +108,8 @@ impl Lens {
             })
         };
         Self {
-            split: make(source(), &read, "split", 4),
-            merge: make(MIX.to_owned(), &layers, "composite", 1),
+            split: make(source(), &read, "split", PLANE_FORMAT, 2),
+            merge: make(MIX.to_owned(), &layers, "composite", hdr, 1),
             params,
             layers,
             images: None,
@@ -119,13 +126,12 @@ impl Lens {
         proj: glam::Mat4,
         lens: &crate::DepthOfField,
         size: (u32, u32),
-        hdr: wgpu::TextureFormat,
     ) {
         if self.images.as_ref().is_none_or(|(s, _)| *s != size) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             self.images = Some((
                 size,
-                std::array::from_fn(|_| crate::renderer::make_view(device, "alpha plane", size.0, size.1, hdr, 1, usage).1),
+                std::array::from_fn(|_| crate::renderer::make_view(device, "alpha plane", size.0, size.1, PLANE_FORMAT, 1, usage).1),
             ));
         }
         let images = &self.images.as_ref().expect("allocated above").1;
@@ -145,7 +151,7 @@ impl Lens {
                 resource: config.as_entire_binding(),
             }],
         });
-        let entries: [_; 5] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        let entries: [_; 3] = std::array::from_fn(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: wgpu::BindingResource::TextureView(images.get(i).unwrap_or(opaque)),
         });

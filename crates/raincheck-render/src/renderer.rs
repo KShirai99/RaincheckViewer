@@ -1830,9 +1830,9 @@ struct Pipelines {
     /// occlusion's depth.
     pre_contact_normal: SidedPipelines,
     pre_sky_layer: SidedPipelines,
-    /// The furthest of the rigged ones, for the image's lower half
-    /// (rt_shadows.rs `LayerTargets`), on a device that can trace.
+    /// The second and third receiver images on a device that can trace.
     pre_far_layer: Option<SidedPipelines>,
+    pre_pane_layer: Option<SidedPipelines>,
     /// The blended texels solid to the eye (`SCREEN_SOLID_ALPHA`), drawn
     /// first: the solid depth is copied from the result, and `pre_contact`
     /// reads it.
@@ -9483,19 +9483,23 @@ impl Backend {
         });
         let pre_sky_layer =
             std::array::from_fn(|side| pre_n("rt sky layer", "vs_depth_mask_normal", "fs_sky_layer", blend_cull(side != 0)));
-        let pre_far_layer = device.features().contains(crate::rt_shadows::FEATURES).then(|| {
-            std::array::from_fn(|side| {
-                pipe(PipeDesc {
-                    cull: blend_cull(side != 0),
-                    samples: 1,
-                    format: Some(crate::gtao::NORMAL_FORMAT),
-                    write_mask: wgpu::ColorWrites::ALL,
-                    depth_compare: wgpu::CompareFunction::Less,
-                    constants: &[("FAR_LAYER", 1.0)],
-                    ..base("rt far layer", "vs_depth_mask_normal", "fs_sky_layer")
+        let receiver_layer = |label: &'static str, depth_compare, constants: &'static [(&'static str, f64)]| {
+            device.features().contains(crate::rt_shadows::FEATURES).then(|| {
+                std::array::from_fn(|side| {
+                    pipe(PipeDesc {
+                        cull: blend_cull(side != 0),
+                        samples: 1,
+                        format: Some(crate::gtao::NORMAL_FORMAT),
+                        write_mask: wgpu::ColorWrites::ALL,
+                        depth_compare,
+                        constants,
+                        ..base(label, "vs_depth_mask_normal", "fs_sky_layer")
+                    })
                 })
             })
-        });
+        };
+        let pre_far_layer = receiver_layer("rt far layer", wgpu::CompareFunction::Less, &[("FAR_LAYER", 1.0)]);
+        let pre_pane_layer = receiver_layer("rt pane layer", wgpu::CompareFunction::Greater, &[("PANE_LAYER", 1.0)]);
         let pre_solid_normal = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 cull: blend_cull(side != 0),
@@ -9914,6 +9918,7 @@ impl Backend {
             pre_contact_normal: pre_contact_normal.resolve(&mut done),
             pre_sky_layer: pre_sky_layer.resolve(&mut done),
             pre_far_layer: pre_far_layer.map(|p| p.resolve(&mut done)),
+            pre_pane_layer: pre_pane_layer.map(|p| p.resolve(&mut done)),
             pre_solid: pre_solid.resolve(&mut done),
             pre_solid_normal: pre_solid_normal.resolve(&mut done),
             depth_commands,
@@ -18536,7 +18541,14 @@ impl Backend {
             .map(|t| &t.layer)
             .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
         if let Some(g) = layer {
-            let mut draw_layer = |label, color, depth, pipes, range, under| {
+            let mut draw_layer = |label, row: u32, pipes, range, first| {
+                let color = if row == 0 {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                // Reversed Z. Only the middle image selects the furthest surface.
+                let depth = if row == 1 { 1.0 } else { 0.0 };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -18561,22 +18573,13 @@ impl Backend {
                     multiview_mask: None,
                 });
                 let (width, height) = (g.size.0 as f32, g.size.1 as f32);
-                // (reversed depth: the nearest starts from the sky, the
-                // furthest from the eye)
-                let top = if depth > 0.5 { height } else { 0.0 };
-                pass.set_viewport(0.0, top, width, height, 0.0, 1.0);
-                bind_mesh(&mut pass, &self.groups.a);
-                draw_sided(&mut pass, pipes, range, 0);
-                draw_under(&mut pass, pipes, under);
+                pass.set_viewport(0.0, row as f32 * height, width, height, 0.0, 1.0);
+                // 前後の半透明面を選ぶ前に、不透明面の深度だけで判定する。
+                bind_mesh(&mut pass, &self.groups.solid);
+                draw_sided(&mut pass, pipes, range, first);
+                draw_under(&mut pass, pipes, rg.blend_under);
             };
-            draw_layer(
-                "translucent lighting receivers",
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                0.0,
-                &self.pipelines.pre_sky_layer,
-                rg.blend,
-                rg.blend_under,
-            );
+            draw_layer("translucent lighting receivers", 0, &self.pipelines.pre_sky_layer, rg.blend, 0);
             // (the rigged ones come first)
             let rigged = (lists.blend_depth as u32).min(rg.blend.1);
             if let Some(pipes) = &self.pipelines.pre_far_layer
@@ -18584,14 +18587,16 @@ impl Backend {
                 && rigged + rg.blend_under.1 > 0
                 && !crate::rt_shadows::ab_strands_off()
             {
-                draw_layer(
-                    "translucent lighting receivers, furthest",
-                    wgpu::LoadOp::Load,
-                    1.0,
-                    pipes,
-                    (rg.blend.0, rigged),
-                    rg.blend_under,
-                );
+                draw_layer("translucent lighting receivers, furthest", 1, pipes, (rg.blend.0, rigged), 0);
+            }
+            if let Some(pipes) = &self.pipelines.pre_pane_layer
+                && rt_blend_receiver
+                && (rg.blend.1 > rigged || rg.blend_under.1 > 0)
+            {
+                // Skip the rigged prefix in both the command buffer and the sidedness list.
+                let offset = u64::from(rigged) * std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                let world = (rg.blend.0 + offset, rg.blend.1 - rigged);
+                draw_layer("translucent lighting receivers, glass", 2, pipes, world, rigged);
             }
         }
         if let (true, Some(rt), Some(t), Some(faces)) = (self.rt_now, &mut self.rt, &self.targets.rt, &rt_faces) {
@@ -20562,7 +20567,11 @@ impl Backend {
         // scene
         if let Some(order) = exact {
             let t = &self.targets;
-            order.set_faint(&self.queue, lists.blend_precision.faint());
+            if isolated_dof {
+                order.set_isolated_lens(&self.queue);
+            } else {
+                order.set_faint(&self.queue, lists.blend_precision.faint());
+            }
             order.clear(&mut encoder);
             encoder.copy_texture_to_texture(
                 t.depth_ss_tex.as_image_copy(),
@@ -20604,7 +20613,9 @@ impl Backend {
                 let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
                 let mut from = 0u32;
                 for to in crate::blend_exact::runs(bn) {
-                    if from > 0 {
+                    // A window hidden here can contribute to a neighbouring
+                    // pixel after the lens spreads its light.
+                    if from > 0 && !isolated_dof {
                         pass.set_pipeline(&self.pipelines.blend_cut);
                         pass.draw(0..3, 0..1);
                         calls.set(calls.get() + 1);
@@ -20764,7 +20775,6 @@ impl Backend {
                         f.proj,
                         params,
                         world_size,
-                        HDR_FORMAT,
                     );
                 true
             } else {
