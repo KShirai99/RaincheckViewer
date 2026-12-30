@@ -2514,6 +2514,8 @@ var<private> layer_ao: f32 = 1.0;
 // nearest strand in its pixel, then to unshadowed local lighting
 // (`layer_lamp_share`).
 var<private> fiber_direct: bool;
+// A pane may have its own direct rays while the room still supplies its sky.
+var<private> pane_direct: bool;
 var<private> layer_confidence: f32;
 var<private> layer_lamp_share: f32;
 
@@ -2523,30 +2525,31 @@ var<private> layer_lamp_share: f32;
 const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
 const STRAND_LEAST: f32 = 1e-3;
 
-// Only the nearest translucent prim owns this shadow. Other panes keep
+// Only the nearest world pane owns this shadow. Other panes keep
 // their map fallback. Read the matching texel without filtering it with
 // the background or a neighbouring shadow. The primary mask stays intact.
-fn read_pane_direct(frag: vec2<f32>, dist: f32) -> bool {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
-    let p = clamp(vec2<i32>(screen_uv(frag) * vec2<f32>(size)), vec2<i32>(0), size - 1);
+fn read_pane_direct(frag: vec2<f32>, dist: f32, share: f32) {
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 3);
+    let px = clamp(vec2<i32>(screen_uv(frag) * vec2<f32>(size)), vec2<i32>(0), size - 1);
+    let p = px + vec2<i32>(0, 2 * size.y);
     let packed = textureLoad(layer_direct_tex, p, 0);
     if ((packed.w & 4u) == 0u || abs(bitcast<f32>(packed.x) - dist) > max(0.002, 0.001 * dist)) {
-        return false;
+        return;
     }
     let sun = unpack4x8unorm(packed.y);
     layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w);
     layer_lamps = unpack4x8unorm(packed.z).rgb;
     has_layer_direct = true;
-    return true;
+    pane_direct = true;
+    contact_share = share;
+    contact_glass = share;
 }
 
-// The guide holds two see-through surfaces a pixel: the nearest one in its
-// upper half and, of the rigged ones, the furthest in its lower half
-// (rt_lights.wgsl `cs_layer_direct`): the top a hair hangs before, the
-// strands against a neck. A fragment takes what was traced on the one it
-// is of; one between the two, theirs by how near each is.
+// The first two receiver images hold the nearest surface and the furthest
+// rigged surface, e.g. hair in front of a shirt. A layer in between takes
+// the light of each by proximity. The separate pane image stays out.
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 3);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
@@ -2744,7 +2747,8 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
         // lamp visibility stays with that surface even if their depths nearly match.
         return mix(vec3<f32>(1.0), layer_lamps, layer_lamp_share);
     }
-    return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
+    let background = select(traced_room_share, contact_share, pane_direct);
+    return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, background);
 }
 
 // Whether `local_share` is traced at this pixel, the projectors' beams'
@@ -3125,7 +3129,8 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
     if (!SCREEN_PATH || frame_misc().x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
-    let foreground = select(1.0, max(layer_ao - surface_occlusion, 0.0), has_layer_direct && !fiber_direct && frame_misc().x < 1.5);
+    let own_ao = has_layer_direct && !fiber_direct && !pane_direct && frame_misc().x < 1.5;
+    let foreground = select(1.0, max(layer_ao - surface_occlusion, 0.0), own_ao);
     if (share <= 0.0) { return foreground; }
     let ao = max(textureSampleLevel(ao_tex, lin_clamp, screen_uv(frag), 0.0).r - surface_occlusion, 0.0);
     return mix(foreground, ao, share);

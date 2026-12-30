@@ -1271,26 +1271,27 @@ fn sun_more_one(id: vec2<u32>, k: u32) -> MoreRay {
 @group(0) @binding(31) var out_layer_lamps: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(32) var layer_lamps_tex: texture_2d<f32>;
 
-// The layers' image holds two surfaces a pixel (object.wgsl `fs_sky_layer`):
-// the nearest one in its upper half, and the furthest rigged one in its
-// lower half. The size of each half.
+// Three stacked receiver images: nearest surface, furthest rigged surface,
+// and nearest pane. Each has the same camera projection.
 fn layer_size() -> vec2<i32> {
-    return vec2<i32>(textureDimensions(layer_surface)) / vec2<i32>(1, 2);
+    return vec2<i32>(textureDimensions(layer_surface)) / vec2<i32>(1, 3);
 }
 
-// The first row of the half pixel `at` of that image is in.
+// Start of this receiver's rows. Leave padded invocations beyond the
+// last row out of bounds for the dispatch guard.
 fn layer_row(at: vec2<i32>) -> i32 {
-    return select(0, layer_size().y, at.y >= layer_size().y);
+    let h = layer_size().y;
+    return select(select(0, h, at.y >= h), 2 * h, at.y >= 2 * h);
 }
 
-// The surface at pixel `at` of that image: none (z 0) in the lower half
-// where it is the one the upper half holds, whose rays it would send again.
+// The surface at pixel `at` of that image: none (z 0) in the second image
+// where it is the one the first image holds, whose rays it would send again.
 // Allow for depth quantisation. A centimetre behind a strand can already
 // be a different receiver (read_layer_direct).
 fn layer_at(at: vec2<i32>) -> vec4<f32> {
     let layer = textureLoad(layer_surface, at, 0);
     let top = layer_row(at);
-    if (top > 0 && layer.z > 0.0) {
+    if (top == layer_size().y && layer.z > 0.0) {
         let near = textureLoad(layer_surface, at - vec2<i32>(0, top), 0);
         if (near.z > 0.0 && near.w > 0.0 && direct_only_layer(near.w) && abs(near.z - layer.z) <= max(0.002, 0.001 * layer.z)) {
             return vec4<f32>(0.0);
@@ -1341,7 +1342,7 @@ fn layer_pick(hp: vec2<i32>, r: u32, count: u32) -> vec3<f32> {
 }
 
 // The lamps' light on the layer at `hp`, averaged over the pixels around
-// that lie on the same surface, in its half of the image (from row `top`,
+// that lie on the same surface, in its own image (from row `top`,
 // `size` pixels, `layer_row`): the pattern of `layer_pick` repeats every
 // four pixels, and these weights leave nothing of it.
 fn layer_lamps_at(hp: vec2<i32>, top: i32, size: vec2<i32>, layer: vec4<f32>) -> vec3<f32> {

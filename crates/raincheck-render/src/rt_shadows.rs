@@ -3611,10 +3611,9 @@ struct Lights {
     frame: u32,
 }
 
-/// The fading receivers, independent of the opaque background: images of
-/// twice `size`'s height, the nearest one of each pixel in the upper half,
-/// the furthest rigged one before the solid surfaces in the lower half
-/// (a top under a hair: object.wgsl `fs_sky_layer`).
+/// Three stacked images share one grid and an opaque depth test. The
+/// first two track the closest receiver and the furthest rigged one.
+/// A pane behind hair retains its own direct light in the third image.
 pub(crate) struct LayerTargets {
     pub size: (u32, u32),
     pub surface: wgpu::TextureView,
@@ -3779,6 +3778,14 @@ fn gi_grid_step(step: u32) -> u32 {
 /// The world's pixels up to which a quality's grid traces as it says:
 /// 1.4 times 2560 x 1440, so that a 3440 x 1440 screen keeps it.
 const GI_GRID_PIXELS: u64 = 2560 * 1440 * 14 / 10;
+
+const RECEIVER_ROWS: u32 = 3;
+
+/// Keep the atlas within the device limit even for tall portrait captures.
+/// The GI probes and the first receiver must sample the same grid.
+fn receiver_grid_step(step: u32, height: u32, limit: u32) -> u32 {
+    step.max(height.div_ceil(limit / RECEIVER_ROWS))
+}
 
 /// The grid of the indirect light for a world of `width` x `height`: the
 /// quality's (`gi_grid_step`) up to [`GI_GRID_PIXELS`], coarser past it,
@@ -5585,7 +5592,11 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
-        let step = gi_grid_step_at(gi_step, size.0, size.1);
+        let step = receiver_grid_step(
+            gi_grid_step_at(gi_step, size.0, size.1),
+            size.1,
+            device.limits().max_texture_dimension_2d,
+        );
         let base = gi_grid_step(gi_step);
         if gi_grid_news(&GI_GRID_LOGGED, step, base) {
             log::info!(
@@ -5601,7 +5612,7 @@ impl Targets {
                 device,
                 "rt alpha surface",
                 half.0,
-                2 * half.1,
+                RECEIVER_ROWS * half.1,
                 GI_FORMAT,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -5611,7 +5622,7 @@ impl Targets {
                 device,
                 "rt alpha depth",
                 half.0,
-                2 * half.1,
+                RECEIVER_ROWS * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -5621,7 +5632,7 @@ impl Targets {
                 device,
                 "rt alpha direct light",
                 half.0,
-                2 * half.1,
+                RECEIVER_ROWS * half.1,
                 MID_FORMAT,
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
@@ -5631,7 +5642,7 @@ impl Targets {
                 device,
                 "rt alpha lamps",
                 half.0,
-                2 * half.1,
+                RECEIVER_ROWS * half.1,
                 LAYER_LAMPS_FORMAT,
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
@@ -8351,7 +8362,7 @@ impl RtShadows {
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
-            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (RECEIVER_ROWS * t.layer.size.1).div_ceil(8), 1);
         }
         if layer_drawn && round.first() {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8389,7 +8400,7 @@ impl RtShadows {
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
-            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (RECEIVER_ROWS * t.layer.size.1).div_ceil(8), 1);
         }
         let trace_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights trace"),
@@ -9840,6 +9851,19 @@ mod tests {
             [gi_diag_name(4), gi_diag_name(5), gi_diag_name(7)],
             ["no probe rays", GI_VIEW_NAMES[0], GI_VIEW_NAMES[2]]
         );
+    }
+
+    #[test]
+    fn three_receivers_fit_tall_portrait_targets() {
+        for limit in [8192u32, 16384] {
+            let edge = limit / RECEIVER_ROWS * 2;
+            for height in [1080, edge, edge + 1, limit - 1, limit] {
+                let step = receiver_grid_step(2, height, limit);
+                assert!((2..=4).contains(&step));
+                assert!(RECEIVER_ROWS * height.div_ceil(step) <= limit);
+                assert_eq!(step == 2, height <= edge);
+            }
+        }
     }
 
     /// The ray tracing quality's knobs of the indirect light: High (the

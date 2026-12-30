@@ -1474,6 +1474,8 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
 // The pipeline that draws the furthest see-through rigged surface of each
 // pixel, before the solid ones, in place of the nearest (`fs_sky_layer`).
 override FAR_LAYER: bool = false;
+// 髪越しのガラスにも、窓の位置で計算した影を使う。
+override PANE_LAYER: bool = false;
 // The least opacity that surface has (a hair's own faint edges tell nothing
 // of what it hangs before).
 const FAR_LAYER_ALPHA: f32 = 0.1;
@@ -1500,6 +1502,8 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
     let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
     let pane = !skinned && traced_mode(TRACED_BLEND_DEPTH) && pane_receiver(raw, texture_mean * rec.base_color.a);
+    // Foreground strands must never displace the pane they reveal.
+    if (PANE_LAYER != pane) { discard; }
     if (FAR_LAYER && (!fiber || raw < FAR_LAYER_ALPHA)) { discard; }
     // Clip both layers against the opaque prepass before choosing their
     // nearest and furthest fragments. The later RT depth includes blends.
@@ -3164,6 +3168,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_lamps = vec3<f32>(1.0);
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
+    pane_direct = false;
     layer_confidence = 0.0;
     layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
@@ -3216,11 +3221,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             // solid fur gets both from the foreground guide.
             let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
             if (traced_mode(TRACED_BLEND_DEPTH) && (rec.flags.x & FLAG_SKINNED) == 0u && pane_receiver(m.color.a, mean_alpha)) {
-                if (read_pane_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz))) {
-                    contact_share = share;
-                    contact_glass = share;
-                    traced_room_share = share;
-                }
+                read_pane_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz), share);
             } else if (screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA) {
                 traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
                 if (traced_room_share < 1.0 && traced_mode(TRACED_BLEND_DEPTH)) {
@@ -3913,7 +3914,7 @@ struct BlendOrderInfo {
     // where the second target of the pass holds no more (`BlendOnce`)
     shift: u32,
     // an alpha of this many 255ths or less takes no slot (`BLEND_FAINT` or
-    // more: `blend_exact::Precision`)
+    // more). Zero selects isolated lens collection.
     faint: u32,
 };
 
@@ -4290,14 +4291,17 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     light = blend_finite(light);
     let cover = f32(a8) / 255.0;
-    if (shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
+    // 髪の裏のガラスも、ぼかした後は隣のピクセルに届く。
+    let isolated = blend_order.faint == 0u;
+    if (!isolated && shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
         // opaque: it hides all that lies under it
         atomicMax(&blend_front[head + BLEND_HEAD_CUT], key);
     }
     // of the front: one that shows enough or glows (a halo is a glow with
     // next to no alpha). Its slot is that of its rank of arrival: one of
     // the pixel's own, then of its pages.
-    if ((shows && a8 > max(blend_order.faint, BLEND_FAINT)) || glow8 > BLEND_FAINT_GLOW) {
+    let faint = select(max(blend_order.faint, BLEND_FAINT), 0u, isolated);
+    if ((shows && a8 > faint) || glow8 > BLEND_FAINT_GLOW) {
         let rank = atomicAdd(&blend_front[head + BLEND_HEAD_COUNT], 1u) & BLEND_COUNT_MASK;
         // (a place of 0 is a slot of a page that no fragment took)
         let filed = max(key | a8, 1u);

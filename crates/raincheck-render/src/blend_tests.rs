@@ -642,13 +642,13 @@ fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
     let source = String::from(
         "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
 var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
-var<private> tag:u32;\nvar<private> traced_room_share:f32;
+var<private> tag:u32;\nvar<private> traced_room_share:f32;\nvar<private> pane_direct:bool;\nvar<private> contact_share:f32;
 fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}\nfn local_traced(p:vec2<f32>)->bool{return true;}
 fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcast<u32>(1.0),0xffffffffu,pack4x8unorm(vec4<f32>(0.25)),tag),q.x==0);}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
             .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
-            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,6u)")
         + &shader_function(&common, "local_share", &[])
             .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
             .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.0)")
@@ -684,16 +684,30 @@ fn translucent_prims_receive_their_own_sharp_shadows_gpu() {
 var<private> layer_lamps:vec3<f32>;
 var<private> has_layer_direct:bool;
 var<private> tag:u32;
+var<private> pane_direct:bool;
+var<private> fiber_direct:bool;
+var<private> layer_lamp_share:f32;
+var<private> contact_share:f32;
+var<private> contact_glass:f32;
+var<private> traced_room_share:f32=1.0;
+fn local_traced(p:vec2<f32>)->bool{return true;}
 fn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}
 fn sample_at(p:vec2<i32>)->vec4<u32>{
-    return vec4<u32>(bitcast<u32>(2.0),select(0u,0xffffffffu,p.x>=2),0u,tag);
+    // The first two receivers are hair, even where the window is visible.
+    if (p.y<8) {return vec4<u32>(bitcast<u32>(1.0),0u,0u,1u);}
+    return vec4<u32>(bitcast<u32>(2.0),select(0u,0xffffffffu,p.x>=2),pack4x8unorm(vec4<f32>(0.2)),tag);
 }\n" + &shader_function(&common, "read_pane_direct", &[])
         .replace("textureLoad(layer_direct_tex, p, 0)", "sample_at(p)")
-        .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(4u,8u)")
+        .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(4u,12u)")
+        + &shader_function(&common, "local_share", &[])
+            .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
+            .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.8)")
         + "fn rule(v:vec4<f32>)->f32 {
             tag=u32(v.z);
-            if (!pane_receiver(v.w,v.w) || !read_pane_direct(vec2<f32>(v.x,1.5),v.y)) {return -1.0;}
-            return layer_sun.w;
+            let pos=vec2<f32>(v.x,1.5);
+            if (pane_receiver(abs(v.w),abs(v.w))) {read_pane_direct(pos,v.y,0.0);}
+            if (v.w<0.0) {return local_share(pos).r + traced_room_share;}
+            return select(-1.0,layer_sun.w,has_layer_direct);
         }";
     let cases = [
         ([1.5, 2.0, 4.0, 0.5], 0.0),
@@ -702,6 +716,9 @@ fn sample_at(p:vec2<i32>)->vec4<u32>{
         ([1.5, 2.0, 1.0, 0.5], -1.0),
         ([1.5, 2.0, 4.0, 1.0], -1.0),
         ([1.5, 2.0, 4.0, 0.0], -1.0),
+        // The lamp changes at a depth mismatch. The room share stays 1 in both cases.
+        ([1.5, 2.0, 4.0, -0.5], 1.2),
+        ([1.5, 2.2, 4.0, -0.5], 1.8),
     ];
     let Some(values) = evaluate(&source, &cases.map(|c| c.0)) else {
         return;
@@ -724,6 +741,7 @@ fn translucent_receivers_use_opaque_depth_before_layer_selection() {
     assert!(draw.split_once("draw_sided").unwrap().0.contains("&self.groups.solid"));
     let object = include_str!("shaders/object.wgsl");
     let receiver = shader_function(object, "fs_sky_layer", &[]);
+    assert!(receiver.contains("if (PANE_LAYER != pane) { discard; }"));
     assert!(receiver.contains("textureLoad(depth_tex,"));
     assert!(receiver.contains("if (in.clip.z < solid) { discard; }"));
     let lights = include_str!("shaders/rt_lights.wgsl");
@@ -735,7 +753,7 @@ fn translucent_receivers_use_opaque_depth_before_layer_selection() {
 }
 
 /// What lies behind a strand (a top under a hair) takes the shadow traced
-/// on it, not the strand's: the lower half of the guide holds the furthest
+/// on it, not the strand's: the middle third of the guide holds the furthest
 /// see-through surface of each pixel. It took the strand's, and the hair's
 /// shadow on it was gone wherever the hair was seen before it.
 #[test]
@@ -750,7 +768,7 @@ fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
             .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
-            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,6u)")
         + "fn rule(v:vec4<f32>)->f32 {read_layer_direct(vec2<f32>(1.0,v.x),v.y); return select(select(layer_lamps.r,layer_sun.w,v.z>0.5),layer_confidence,v.z>1.5);}";
     let mut inputs = Vec::new();
     // (its upper and its lower end: neither half reads the other's rows)
@@ -951,10 +969,12 @@ fn the_furthest_layer_is_traced_where_it_is_another_gpu() {
 fn direct_only_layer(w:f32)->bool {return w>0.5;}
 fn surface_at(q:vec2<i32>)->vec4<f32> {
     if (q.y<2) {return vec4<f32>(0.0,0.0,1.0,select(1.0,0.0,q.x==3));}
+    // Even at the same distance as hair, glass always keeps its own rays.
+    if (q.y>=4) {return vec4<f32>(0.0,0.0,1.0,-1025.0);}
     var far=array<f32,4>(1.001,1.02,0.0,1.001);
     return vec4<f32>(0.0,0.0,far[q.x],1.0);
 }\n",
-    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,4u)")
+    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,6u)")
         + &shader_function(&lights, "layer_row", &[])
         + &shader_function(&lights, "layer_at", &[])
             .replace("textureLoad(layer_surface, at, 0)", "surface_at(at)")
@@ -963,11 +983,11 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
                 "surface_at(at-vec2<i32>(0,top))",
             )
         + "fn rule(v:vec4<f32>)->f32 {return layer_at(vec2<i32>(v.xy)).z;}";
-    let inputs: Vec<[f32; 4]> = (0..4).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
+    let inputs: Vec<[f32; 4]> = (0..6).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
     let Some(values) = evaluate(&source, &inputs) else { return };
     let far = [0.0, 1.02, 0.0, 1.001];
     for (at, value) in values.iter().enumerate() {
-        let expected = if at < 8 { 1.0 } else { far[at % 4] };
+        let expected = if (8..16).contains(&at) { far[at % 4] } else { 1.0 };
         assert!((value - expected).abs() < 1e-5, "{values:?}");
     }
 }
